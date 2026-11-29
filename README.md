@@ -39,7 +39,8 @@ deep-read agent), [`prompts/`](Claude/prompts/) (copy-paste prompts for launchin
 
 **Open to-do:** [TODO-001](Claude/todo/TODO-001-isca-followups.md) — ISCA follow-ups from the
 2026-10-01/02 tag work (two Stage cells to decide, upstream items for other owners, the unsafe
-`sync_notes.py`).
+`sync_notes.py`). [TODO-002](Claude/todo/TODO-002-slim-llama-stage3-decisions.md) — Slim-Llama
+in stage 3 (T1 class-2 and "No silicon" claims to reframe, the JSSC/ISSCC venue row for Yuzhe).
 
 ## Quick start
 

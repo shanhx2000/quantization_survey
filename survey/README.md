@@ -219,6 +219,7 @@ an `arXiv:NNNN.NNNNNvN` entry is **the preprint, not the published ISCA version*
 | 37 | [`SingularBit/`](papers/SingularBit/) | ISCA | 2026 | **brief ready** | proceedings PDF |  |
 | 38 | [`UniCore/`](papers/UniCore/) | ISCA | 2026 | **brief ready** | proceedings PDF |  |
 | 39 | [`XtraMAC/`](papers/XtraMAC/) | ISCA | 2026 | **brief ready** | proceedings PDF |  |
+| 39b | [`Slim-Llama/`](papers/Slim-Llama/) | ISSCC | 2025 | **analysis ready** | IEEE PDF (human) | ⭐ not from the ISCA list: the team repo's JSSC/ISSCC venue (owner Yuzhe), filed 2026-11-29 for stage 3 T1 |
 
 **Venue evidence.** For arXiv-sourced entries the venue is taken from the arXiv `comments`
 field where it names ISCA (quoted verbatim in each `ANALYSIS.md`). Two entries —
@@ -247,7 +248,7 @@ structure, and **not** as evidence for anything.
 |---|---|
 | **1.1 Traditional** — uses Int/FP, novelty is elsewhere | [`BitFusion`](papers/BitFusion/) · [`OLAccel`](papers/OLAccel/) · [`DRQ`](papers/DRQ/) · [`SamsungNPU`](papers/SamsungNPU/) · [`RaPiD`](papers/RaPiD/) · [`TPUv4i`](papers/TPUv4i/) · [`Tender`](papers/Tender/) · [`XtraMAC`](papers/XtraMAC/) · [`UniCore`](papers/UniCore/) · [`LoKA`](papers/LoKA/) · [`LightNobel`](papers/LightNobel/) · [`FATE`](papers/FATE/) · [`AQuant`](papers/AQuant/) |
 | **1.2 New data type** — the format *is* the contribution | [`MXFFP`](papers/MXFFP/) · [`MicroScopiQ`](papers/MicroScopiQ/) · [`AQB8`](papers/AQB8/) · [`P3-LLM`](papers/P3-LLM/) · [`NDPLowBitFP`](papers/NDPLowBitFP/) · [`OliVe`](papers/OliVe/) · [`RingCNN`](papers/RingCNN/) · [`RAELLA`](papers/RAELLA/) |
-| **1.3 Lookup table** — mapping, not encoding | [`LUTTensorCore`](papers/LUTTensorCore/) · [`OASIS`](papers/OASIS/) · [`Omni-LUT`](papers/Omni-LUT/) · [`EVA`](papers/EVA/) · [`Mokey`](papers/Mokey/) |
+| **1.3 Lookup table** — mapping, not encoding | [`LUTTensorCore`](papers/LUTTensorCore/) · [`OASIS`](papers/OASIS/) · [`Omni-LUT`](papers/Omni-LUT/) · [`EVA`](papers/EVA/) · [`Mokey`](papers/Mokey/) · [`Slim-Llama`](papers/Slim-Llama/) (full text) |
 | **unplaced** — no clear data-type claim | [`SmartExchange`](papers/SmartExchange/) · [`SingularBit`](papers/SingularBit/) · [`Phi`](papers/Phi/) · [`ELSA`](papers/ELSA/) · [`Cambricon-SR`](papers/Cambricon-SR/) **(read: no quantization at all)** |
 
 ### 2. Quantization architecture
