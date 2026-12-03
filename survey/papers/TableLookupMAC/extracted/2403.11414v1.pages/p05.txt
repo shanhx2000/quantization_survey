@@ -1,0 +1,90 @@
+Table-Lookup MAC: Scalable Processing of Quantised Neural Networks in FPGA Soft Logic                                  FPGA ’24, March 3–5, 2024, Monterey, CA, USA
+
+
+                       Pool                Switches             Accumulators            read-only mapping memory within the pool that is addressed by the
+               𝑁𝑁lut                                                                    step value, which remains constant throughout the operation. The
+                                    𝐵𝐵𝑙𝑙                 𝐵𝐵𝑙𝑙                           contents of this memory, i.e. which set of weight groups is selected
+                                                                <<   +      PSUM
+                       a
+    𝐺𝐺                  LUT6
+                                                                                        during each sequential step, is decided during the compilation.
+                       s
+                                                                         𝐵𝐵𝑝𝑝              The connections between the output of the LUTs and the ac-
+         4
+         3
+𝐵𝐵𝑎𝑎     2              ��� 𝑁𝑁arr                               <<   +      PSUM
+                                                                                        cumulators are established through multiplexers. Each of them is
+         1                                                                              linked to a specific subset of LUTs, rather than all 𝑁 arr of them.
+         0
+                                                  𝐷𝐷𝑝𝑝                                  This routing configuration is static and optimised during place &
+                       a
+                        LUT6
+                                                                <<
+                                                                                        route. Depending on the step input to the PE, the selection of
+                       s
+                                                                     +      PSUM
+                                                                                        the LUT array changes. A mapping associating each step with the
+       FSM
+                   6–𝐺𝐺                                                                 corresponding selection input for each multiplexer is stored in a
+          b
+                                                                                        read-only memory block.
+                Map                         Map
+                                                                                           The MUX output is shifted to the left 𝑏 times to match the power-
+step                                                                                    of-two scaling of the currently selected input bit. The result is added
+                                                                                        to the existing high-resolution partial sum stored in the accumulator.
+                Reduce 𝑁𝑁arr by        Reduce routing by
+                clustering steps      simulated annealing        Place & Route          After processing all 𝐵𝑎 input bits, the result is made available at the
+                                                                                        outputs of the TLMAC processing element.
+
+Figure 3: TLMAC processing element consisting of LUT pool,                              4.1     System-Level Implementation
+switches and accumulators. 𝑁 arr LUT arrays consist of LUTs
+                                                                                        Layer control loops that handle the sliding window and consider
+to generate 𝑁 lut output bits. Each LUT array can store 𝑁 clus
+                                                                                        parameters, such as padding and kernel stride, are implemented on
+weight groups. Hardwired routing connects LUT outputs to
+                                                                                        a higher level of abstraction using high-level synthesis (HLS). The
+switches that select which MAC result is to be accumulated.
+                                                                                        TLMAC PEs, written in SystemVerilog, are embedded as blackbox
+The place & route algorithms target 𝑁 arr and routing connec-
+                                                                                        modules and communicate with the rest of the design via stream-
+tions, respectively.
+                                                                                        ing data structures (i.e., FIFOs). Those constructs are also used to
+                                                                                        connect other HLS components, such as layers and ResNet blocks.
+                                                                                        This dataflow-style architecture, along with dedicated hardware
+4        HARDWARE ARCHITECTURE
+                                                                                        blocks for every layer, allows extensive pipelining and parallelism.
+In contrast to conventional accelerator designs, the lookup prin-                          Lookup operations are best suited for low-bit convolution layers.
+ciple eliminates the need for weight transfers into the processing                      In addition to that, the neural network blocks employ quantisation
+element. Instead, the weights are incorporated in the LUT initial-                      functions, batch normalisation and skip connections as described
+isations during the compilation process and synthesised into the                        in more detail in Section 6.1. To faithfully implement the neural
+FPGA’s bitstream. Therefore, the data interface of the TLMAC PE                         network on the FPGA and to replicate the accuracy of the software
+only consists of input activations 𝑎, partial sum inputs/outputs 𝑝,                     implementation, those layers involve floating-point computations.
+and a step input. The latter indicates the current index along the                      We let HLS use the yet untapped DSP resources for that.
+sequential dimension, with step ∈ [0, 𝐷𝑠 − 1] (see Figure 2). A
+visualisation of the hardware architecture is provided in Figure 3.                     5     PLACE AND ROUTE
+The PE is internally controlled by a small state machine that gener-
+                                                                                        Given a weight tensor of dimensions [𝐷𝑠 𝐷𝑝 𝐷𝑘 ] as derived in Sec-
+ates control signals, such as the current bit index 𝑏 of the bit-serial
+                                                                                        tion 3.2, its weight groups of size 𝐷𝑘 need be placed onto the LUTs
+process. The main components include the LUT pool to compute
+                                                                                        in the TLMAC processing element. This placement is considered an
+partial sums for all selected weight groups, the switches to select
+                                                                                        optimisation problem that must adhere to the following hardware
+the appropriate LUT result for each output, and the accumulators
+                                                                                        constraints:
+of partial sums.
+   For each of the 𝐷𝑝 outputs of the processing element, an ac-                             (1) Each LUT array can hold a maximum of 𝑁 clus weight groups
+cumulator stores the partial sum value in a register of length 𝐵𝑝 .                             (see Equation 5).
+Before the start of the process, the high-precision partial sum values                      (2) Access to these weight groups is exclusive, meaning that it
+buffered in a block memory outside the PE are loaded into those                                 is not possible to simultaneously use multiple weight groups
+registers for further accumulation. Activations 𝑎 are available at the                          stored in a single LUT array.
+inputs as 𝐵𝑎 -bit numbers. During each of the bit-serial iterations,                        (3) As the selection signal 𝑠 is shared, all LUTs use the respective
+one bit 𝑎𝑏𝑔 of each of the 𝐺 activations is fed into the pool, beginning                        weight group at that index 𝑠 for operation.
+with the LSB.                                                                              Each phase of our optimisation strategy aims to achieve its own
+   The pool’s central component is the LUT array as detailed earlier                    objective: Firstly, 𝑁 arr and, hence, the total number of LUTs is to
+in Section 3.1. The number of those arrays 𝑁 arr is determined by the                   be minimised. This is accomplished by identifying the steps along
+place & route algorithm. For the LUT count 𝑁 lut within each array,                     dimension 𝐷𝑠 whose weight groups can be shared and assigned
+refer back to Equation 4. Out of the six inputs of each LUT in the                      the same index 𝑠 within the LUT arrays. Secondly, the wire connec-
+pool, 𝐺 are used for the activation bits. The remaining ones select                     tions between the LUT pool and the switches are to be reduced by
+the weight group being used. The selection index 𝑠 is stored in a                       deciding the exact location of the weight groups among the 𝑁 arr
+

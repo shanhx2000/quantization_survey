@@ -1,0 +1,89 @@
+output crossbar) of BRAMAC is the same as that of M20K.                        Algorithm 1: Hybrid Bit-Serial & Bit-Parallel MAC2
+The main BRAM array’s dimension is 128-row × 160-column,                         Require : All numbers are integers in 2’s complement
+i.e., 20 kb memory capacity. The 4:1 column multiplexing                         Input : W ∈ Z2 , I ∈ Z2 , precision n ≥ 2
+feature of M20K is preserved. One additional SRAM cell is                        Output : P ∈ Z
+added to select one of the two operation modes of BRAMAC:                      1 Initialization P = 0
+   1) MEM: In this memory mode, the behavior of BRAMAC                         2 for i = (n − 1) downto 0 do
+                                                                               3      psum = W1 ∗ I1 [i] + W2 ∗ I2 [i]
+is identical to that of a conventional M20K. The input crossbar                4      if i == (n − 1) then
+sends the address and data to portA and portB. For memory                      5           P = P + inv(psum) + 1
+reads, the two addresses are decoded by the row and column                     6           P = P << 1
+decoders. The 40-bit BRAM output data from sense ampliﬁers                     7      else if i = 0 then
+is sent to the output crossbar. For memory writes, the data is                 8           P = P + psum
+                                                                               9           P = P << 1
+sent to the write drivers for updating the main BRAM.                         10      else
+   2) CIM: This is the compute mode where BRAMAC can                          11           P = P + psum
+compute MAC2, P = (W1 I1 +W2 I2 ), using 2-bit, 4-bit, or 8-
+bit operand precision. The two groups of operands, (W1 , W2 )                 12 return P
+and (I1 , I2 ), can be thought of as weights and inputs of
+DNN in the remainder of this paper, respectively. At a high                                                                        Weight in Dummy Array
+                                                                                                                  1st
+level, BRAMAC computes MAC2 by keeping weights inside                                                            MAC2     W1,1 W2,1 W3,1 W4,1 W5,1 W6,1 W7,1 W8,1
+BRAMAC while streaming inputs from outside.                                     W1,1 W1,2 ... W1,6          I1            W1,2 W2,2 W3,2 W4,2 W5,2 W6,2 W7,2 W8,2
+   The main BRAM is automatically conﬁgured as a simple                         W2,1 W2,2 ... W2,6          I2     I1
+                                                                                                       X
+
+
+
+
+                                                                               ...
+
+                                                                                     ...
+
+
+                                                                                                 ...
+
+
+
+                                                                                                           ...
+                                                                                           ...
+                                                                                                                   I2
+dual-port memory with a maximum data width of 40-bit,                           W8,1 W8,2 ... W8,6          I6             W1,1I1   W2,1I1   W3,1I1    . . . +WW8,1I1I
+                                                                                                                  Input
+and a depth of 512 to maximize the read/write throughput.                                                        Stream
+                                                                                                                          + W1,2I2 + W2,2I2 + W3,2I2              8,2 2
+
+A special address (0xfff) is reserved and compared with                       Fig. 2: Example of MAC2 to compute matrix-vector multiplication.
+the portA address, and if equal, the 40-bit portA data is
+treated as a CIM instruction. The CIM instruction contains                    of the nth matrix column. To exploit this input-sharing in
+two addresses for reading two 40-bit data from the main                       BRAMAC, two inputs are packed into the CIM instruction that
+BRAM, respectively. Each 40-bit data is a vector that contains                is sent to BRAMAC, then multiplied by all elements of the
+multiple low-precision W1 /W2 elements. The conﬁgurable                       corresponding two matrix columns copied to the dummy array,
+sign-extension mux sign-extends the 40-bit vectors to 160-bit                 respectively. Copying a matrix column requires the weight
+before copying them to a dummy BRAM array which is a 7-                       matrix to be transposed so that matrix columns correspond to
+row × 160-column true dual-port BRAM without the column                       a BRAM row. This can be easily done ofﬂine for DNNs. Fig. 2
+multiplexing feature. The CIM instruction also contains the                   illustrates an example of using MAC2 to compute MVM where
+two inputs, I1 and I2 , and several control signals that are sent             the matrix dimension is 8×6. For the ﬁrst MAC2, the ﬁrst and
+to an eFSM to trigger and control the MAC2 operation. The                     second matrix columns are copied from the main BRAM to the
+precision-conﬁgurable adder can read two 160-bit vectors from                 dummy array. Two vector elements I1 and I2 are streamed to
+the dummy array, performs a single-instruction-multiple-data                  BRAMAC through the CIM instruction and multiplied by all
+(SIMD) add, and writes the sum back to the dummy array.                       8 elements of the ﬁrst and second matrix columns to obtain 8
+Since the dummy array has the same number of columns as                       partial sums. For large matrices, the number of matrix elements
+the main BRAM array, it can read out 40-bit data similar to                   that can be loaded to the dummy array depends on the MAC
+the main BRAM. A 2-to-1 mux is added to select the data                       precision. Since the two read ports of the main BRAM have
+between the main BRAM and the dummy array.                                    a total data width of 80-bit, they can copy ten 8-bit, twenty
+                                                                              4-bit, or forty 2-bit weights to a dummy array for one MAC2,
+B. Hybrid Bit-Serial & Bit-Parallel MAC Dataﬂow                               providing a parallelism of 10, 20, or 40 MACs, respectively.
+   BRAMAC computes 2’s complement MAC2 by adopting
+a hybrid bit-serial & bit-parallel dataﬂow [26] as described                  C. Circuit Design to Support MAC2
+in Algorithm 1. The for-loop in line 2-11 iterates through two                   We now describe the new circuit blocks in BRAMAC to
+inputs bit-by-bit. Each iteration involves multiplying the entire             support MAC2. These circuit blocks are shown in Fig. 3,
+W1 and W2 by a single bit from I1 and I2 , respectively,                      including a dual-port “dummy” BRAM array (Fig. 3(a)), a
+followed by a bit-parallel addition to obtain the partial sum                 conﬁgurable sign-extension mux (Fig. 3(b)), a 160-bit SIMD
+(psum) as shown in line 3. If the current input bit is the most-              adder implemented using 1-bit full adders, and read/write
+signiﬁcant bit (MSB), then psum is subtracted from P (line 5)                 circuits (Fig. 3(c)).
+since the MSB is negative in 2’s complement representation.                      1) Dual-Port Dummy BRAM Array: The dual-port dummy
+If the current input bit is not the least-signiﬁcant bit (LSB),               BRAM array is 7-row × 160-column without column mul-
+then P also needs to be shifted left by 1-bit after adding psum               tiplexing as shown in Fig. 3(a). Its SRAM cell is identical
+(lines 6, 9).                                                                 to that used in the main BRAM. Each column contains two
+   The hybrid bit-serial & bit-parallel MAC2 algorithm is                     sense ampliﬁers and two write drivers to allow true dual-port
+efﬁcient for computing matrix-vector multiplication (MVM)                     access. Its 1st row is hard-coded to always store 0. The 2nd
+where the nth vector element is multiplied by all elements                    and 3rd rows store the W1 and W2 vectors, respectively that
+
+
+
+
+                                                                         54
+
+      Authorized licensed use limited to: Duke University. Downloaded on December 01,2026 at 16:55:21 UTC from IEEE Xplore. Restrictions apply.
+

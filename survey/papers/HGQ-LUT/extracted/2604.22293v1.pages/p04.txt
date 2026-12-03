@@ -1,0 +1,83 @@
+                                                                                                                                                                                operation retracing
+MLPs, or equivalently, summing over the outputs of the L-                 Model Definition&Training                              Symbolic Tracer
+LUTs in the hardware implementation. With the support of                                     Other layers or             All operations lowered to DAIS
+                                                                           LUT-Layers          operations                 L-LUTs are instantiated here
+multidimensional tensors of the LUT-Dense layer, we further
+implement the LUT-based convolutional layer, LUT-Conv, with                       Fast Emulation
+                                                                               Fake quantization based
+an im2col [17] operation preceding the LUT-Dense layer.                                                                                  da4ml IR (DAIS)
+                                                                               Bit-Exact Emulation
+   Since HGQ relies on a differentiable resource surro-                       DAIS: Interpreter-based                     DAIS in SSA Form                    L-LUTs
+                                                                                                                        Operation         I/O Config      Definition
+                                                                              RTL: GHDL and/or verilator                opcode data0,1                         content
+gate, Effective Bit Operations (EBOPs) [13], for automatic                                                              addr0,1 dtype
+                                                                                                                                          Metadata
+                                                                                                                                                               padding
+
+
+
+quantization, we further extend the EBOPs formulation to                                Output
+support LUT-Dense. When the HGQ models are imple-                        RTL/HLS Source
+                                                                                               tcl/Makefile                          Pipelining/retiming
+                                                                                                  scripts
+mented with da4ml, we empirically observe that exp(0.985 ·                                                                              Heuristic Based
+
+log(EBOPs)) ≈ #LUTs. At the per-layer level, we approxi-
+                                                                      Figure 1. The overall workflow of the HGQ-LUT framework, with the LUT-
+mate the resource usage as the number of LUTs.                        layer natively supported in both HGQ and da4ml.
+   Consider an L-LUT with an m-bit input and an n-bit output
+implemented using LUT-X primitives, where X denotes the                                             Table I
+size of the FPGA LUT primitive. When m ≥ X and sufficient             T RAINING TIME PER BATCH ( MILLISECOND ) OF HGQ-LUT AND OTHERS .
+built-in multiplexers are available (e.g., F7/F8 in Xilinx 7-          Task                      Batch size    HGQ-LUT          HGQ          Keras     NLA        KANELE
+
+series devices or F9 in newer architectures), the implementa-          JSC HLF                   16600          0.833           0.645         0.414    164.              112.
+                                                                       JSC PLF (P32F16)          2790            1.79            1.85          1.25     -                 -
+tion requires 2m−X ×n LUT-X units. When each of the LUT-               JSC PLF (P64F16)          2790            3.14            4.10          2.76     -                 -
+                                                                       TGC Muon Tracking         51200          7.88∗           2.30           1.68     -                 -
+X primitive supports splitting into 2X−Y smaller LUT-Y ’s, the        ∗ Results reproduced using hybrid architecture with both LUT-Dense and matmul-based layers.
+condition can be further relaxed to m ≥ Y . When m < Y ,
+since the algorithm used in the backend synthesis tools to            all other existing operations, such as the matmul-based dense
+pack small LUTs is unknown, we heuristically approximate              layers or convolutional layers, can be seamlessly mixed with
+the number of LUT-Xs required as m/Y × 2Y −X × n. Hence,              the LUT-layers to support hybrid architectures. By defining the
+the total number of LUTs required for one L-LUT can be                model with a mixture of conventional matmul-based layers and
+approximated as shown in Eq. (5).                                     LUT-layers, larger models can be supported while still bene-
+                                                                      fiting from the low-latency inference of the LUT-layers, and
+                          (
+                            2m−X × n,          m≥Y
+         EBOPsL-LUT = m             Y −X
+                                                           (5)        the RTL conversion and hardware deployment flow remains
+                               ×  2      × n,  m  <Y
+                             Y                                        exactly the same.
+B. Custom Instruction and RTL Generation                                  Both LUT-Dense and LUT-Conv layers are natively sup-
+   Since da4ml’s internal representation, distributed arith-          ported in the HGQ and da4ml toolchains, enabling easy
+metic instruction set (DAIS) does not natively support logic          integration of LUT-based layers with other arithmetic-based
+lookup operations, we extend DAIS to include a new in-                layers in one unified workflow. The overall workflow is shown
+struction type, L-LUT, to represent the L-LUT operations              in Fig. 1: after the user first trains and validates the model
+with an auxiliary truth-table attribute attached to the DAIS          in HGQ, the trained model is then passed to da4ml to be
+program. During the RTL generation phase, the tables are              lowered into DAIS, and then emitted as Verilog or VHDL
+parsed and realized as logic lookup operations in Verilog or          for hardware synthesis. Bit-exact simulation is supported at
+VHDL. In the da4ml frontend parser, the LUT-layers defined            both the DAIS (no compilation required) and RTL levels
+in HGQ are parsed and converted into a series of L-LUT                (requires compilation with GHDL [18] and/or Verilator [19])
+instructions with the corresponding truth tables extracted from       for functional verification.
+the trained model, along with the necessary quantization and                                               V. E VALUATION
+addition/subtraction instructions.
+   To further improve the ease of use of the framework, we also       A. Experimental Setup
+extend the DAIS interpreter to support the LUT operations,               For experimental evaluation, we compare our HGQ-LUT
+allowing the user to simulate the trained models in a strict          method against prior works on five datasets, including the
+bit-exact fashion (up to 64 bits internally) on CPUs before the       OpenML and CERNBox datasets for high-level feature (HLF)
+behavioral simulation of the generated RTL projects.                  based jet substructure classification (JSC), and the particle
+   Truth table generation is performed by enumerating all             level features (PLF) based JSC dataset from Zenodo [29],
+possible input combinations of each L-LUT, passing them               muon tracking for the Thin Gap Chamber (TGC) detector at
+through the MLPs realizing the L-LUTs, and quantizing the             the ATLAS experiment [28], and cluster counting for particle
+outputs with the output quantizer. To speed up the process, all       identification (PID) at gas detectors based on drift chamber
+L-LUTs in the same LUT-layer with the same input width are            waveforms [30].
+processed in parallel within the same Einsum operations. The             Similar to the HGQ [13] work, we use a single training run
+conversion time of a LUT-layer with 32 inputs and 32 outputs          to map out the Pareto frontier of validation accuracy versus
+is typically around 100 ms on a modern CPU.                           estimated LUT utilization by sweeping the beta parameter
+   Since the LUT-layers and the corresponding L-LUT instruc-          with an exponential schedule during training. The beta
+tions are fully embedded in the HGQ and da4ml toolchains,             parameter is a scalar factor that controls the trade-off between
+
+
+
+                                                                  4
+

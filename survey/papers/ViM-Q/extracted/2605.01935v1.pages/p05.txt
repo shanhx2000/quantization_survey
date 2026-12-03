@@ -1,0 +1,93 @@
+                      channel                                   channel                                NB                         NB             NB
+                                                                                                                                                                             Stage 2                         Stage 3
+                                                                                                                                                                             State Projection                Fused Output Generation
+                                                                                      N
+                                                                                               ht-1                 N
+                                                                                                                             A          N
+                                                                                                                                                 ht                          Engine
+                                   Access Pattern                                                                                                                                                                           (uD)t
+          token
+
+
+
+
+                                                    token
+                                                                                                                                                                                                                        D
+                                                                                                   D
+                                                                                                               NB            D                   D                                    NB                                      zt
+                                     Mismatch                                                                                                                                                                               D
+
+
+
+                  Data Genera)on                            Associative Scan                                                                          Stage 1
+                                                                                          D                N                 D                    State Space                     N          D                              D
+
+Figure 6: Data access misalignment between the token-major input                              ut               Bt                 ∆t            Update Engine                         Ct           yt                           Outt
+
+stream and the channel-major traversal of the associative scan.                                                (a) Three-stage macro-pipeline and tiling strategy.
+                                                                                                                                                  A BRAM Slice                        B Block
+global maximum is converted into a scaling factor, buffered                                                                                           0 1   •••   NB                  0 1   •••   NB
+
+in a FIFO, and forwarded to a division unit where activations
+                                                                                              ∆!                                                                                                                       ℎ! 𝐵𝑙𝑜𝑐𝑘
+are mapped to 8-bit integers. Simultaneously, these scales                            0 1      •••     D                                                                                     PE Lane 0
+                                                                                                                                        𝐵! 𝑛                       𝐵# 𝑢 ! 𝑑, 𝑛
+propagate downstream to the dequantizer for reconstruction.                                                              ∆! 𝑑
+                                                                                                                                                                                                                                       NB
+                                                                                                                                       (∆𝑢)! 𝑑
+   The dequantizer reverses this process by rescaling interme-                        0 1              D                                                               𝐴̅! 𝑑, 𝑛
+                                                                                               •••                                      ∆! 𝑑                                                                                D
+                                                                                                                        (∆𝑢)! 𝑑
+diate results from the linear core. Fused operations like bias                                𝑢!                                       𝐴 𝑑, 𝑛
+                                                                                                                                                                  ex
+                                                                                                                                                                                           MAC     State
+                                                                                                                                                       Exp Approximation
+                                                                                                                                                                                                  Register
+addition and nonlinearities are conditionally applied within the                    Broadcast to NB PE Lanes                                                                                            NB PE Lanes
+                                                                                                                                                        Spatial Parallelism                                            State Update
+same datapath. To optimize complex activations, we employ a                                              (b) Micro-architecture of state space update engine.
+LUT-based approximation as shown in Figure 4-➌, leveraging                                             Figure 7: Fine-grained pipelined SSM architecture.
+the fact that functions like SiLU and SoftPlus differ from
+ReLU by only a small, symmetric offset. Thus, activations                          corresponding to an output channel. Inside each lane, the 3-
+pass through a ReLU, requiring no computation other than                           bit weight magnitude index controls an 8-to-1 multiplexer to
+thresholding at zero, and only the difference is retrieved from                    select the pre-computed term from the LUT, while the sign
+the LUT. Exploiting symmetry allows us to store only half the                      bit drives a conditional inverter for negation. These retrieved
+LUT entries, reducing on-chip memory usage.                                        values are then summed via an adder tree. By resolving
+                                                                                   the block-level accumulation locally, the PE outputs a single
+C. LUT-Based Linear Computation                                                    aggregated result for a weight block, which is then passed to
+   While APoT theoretically replaces multiplications with bit-                     the subsequent stage for scaling and row-level accumulation
+shifts, a naive implementation via variable barrel shifters                        before final dequantization.
+per Processing Element (PE) is inefficient. Since our 4-bit
+weights (3-bit magnitude, 1-bit sign) map to only eight shifting                                       VI. F INE -G RAINED P IPELINED SSM D ESIGN
+patterns, placing dedicated shifters in every PE results in                           The selective SSM challenges efficient ViM inference due to
+redundant recalculation and excessive logic overhead. We                           its sequential state updates. GPUs accelerate it via associative
+propose a LUT-based architecture that decouples shifting from                      scan [11]–[13], [56], but this conflicts with FPGA’s streaming
+the computation loop, transforming arithmetic into lightweight                     model. As shown in Figure 6, a data access conflict arises:
+indexing and addition [30], [33], [53]–[55].                                       input arrives in token-major order, while associative scan
+   LUT-Based Pre-computation. Instead of dynamic shifting                          requires channel-major traversal. Resolving this mismatch
+within each PE, the engine pre-calculates shifted results for                      demands an expensive on-chip transposition buffer, consuming
+each input tile only once. As a 1 × T activation tile streams                      excessive BRAM and increasing control complexity. Thus,
+in, a unit generates eight potential results per element without                   efficiently mapping the selective SSM onto spatially parallel
+considering the sign, populating T parallel LUTs. To ensure                        FPGA architectures remains a key design challenge.
+downstream PEs remain stateless, a control packet containing
+tile coordinates (e.g., group IDs) and sync flags (reset/flush)                    A. Pipelined SSM Architecture and Tiling
+propagates alongside the LUT data, allowing subsequent PEs                            To exploit FPGA spatial parallelism, we design a fine-
+to manage partial sum accumulation and result flushing.                            grained accelerator that decomposes SSM computation into
+   Precision-Preserving Pre-shifting. As detailed in Figure 4-                     three decoupled, concurrently operating macro-pipeline stages:
+➍, direct integer right-shifting discards fractional bits, leading                 State Space Update, State Projection, and Fused Output Gen-
+to accuracy degradation. We mitigate this by left-shifting                         eration, as shown in Figure 7(a). We employ a tiling strategy
+inputs by F bits (e.g., F = 8) to widen the dynamic range.                         along the state dimension, processing blocks of NB states in
+To minimize overhead, we fuse this into LUT generation: for                        parallel to adapt to varying state dimensions.
+weight basis 2−k , the engine directly computes x ≪ (F − k).
+This preserves fractional precision throughout accumulation,                       B. Stage 1: State Space Update Engine
+with the final result right-shifted by F to compensate for the                        This stage integrates discretization and state space recur-
+pre-shifting and restore the numerical range.                                      rence. It streams inputs ∆, u ∈ RL×D and time-variant
+   LUT Indexing and Summation PEs. As shown in Fig-                                projection B ∈ RL×N from off-chip memory, while the time-
+ure 4, the core linear operation is subsequently reduced to                        invariant transition matrix A ∈ RD×N resides in on-chip
+a streamlined indexing and summation process, where pre-                           BRAM. Here, L, D, and N denote the sequence length, feature
+computed LUTs are broadcast to T parallel PE lanes, each                           dimension, and state dimension, respectively.
+
+
+
+                                                                               5
+

@@ -1,0 +1,94 @@
+      W              I        W              I        W             I                                         32b from the Main BRAM Array
+                                                                                addrDP                 A<0:7>      B<0:7>        C<0:7>            D<0:7>
+           ×                      ×                       ×                         2b
+NW
+
+
+
+
+                                                                                   Decoder
+               NI        NW             NI                          NI
+                                                 NW
+               (a)                    (b)                     (c)
+                                                                                                     4:1            4:1                4:1              4:1
+Fig. 4: Different parallelism configurations supported by M4BRAM                                        8b               8b                   8b              8b
+                                                                                     2b
+for 8-bit weight precision: (a) NW =4, NI =1; (b) NW =2, NI =2; (c)
+                                                                                DP-sram          BPE-1             BPE-2              BPE-3            BPE-4
+NW =1, NI =4.
+                                                                                                        Fig. 5: Duplication shuffler.
+etry. In BRAMAC, the dummy BRAM array has a physical
+geometry of 7 rows × 160 columns. It can multiply the same                                           0~6             7~8             9 ~ 10
+                                                                          Port-A Address         addrRow           addrCol       addrDP
+activation with five 8-bit, ten 4-bit, or twenty 2-bit weights. In
+                                                                                                     0~7             8 ~ 15               16 ~ 23             24 ~ 31
+M4BRAM, however, each BPE contains a dummy array with                        Port-A Data         in1 <0:7>          in2 <0:7>            in3 <0:7>           in4 <0:7>
+7 rows × 32 columns1 that can multiply the same activation                                       0                 1~3
+with one 8-bit, two 4-bit, or four 2-bit weights.                                              inSign        inPrecision <0:2>           if ( inClr == 1 )
+                                                                           Byte Enable
+   Another key difference between M4BRAM BPE and                                               reset       start   copy       done       if ( inClr == 0 )
+BRAMAC is the supported parallelism configuration defined
+by NW and NI , where NW represents the number of weights                                     Fig. 6: M4BRAM’s CIM instruction format.
+multiplied by one activation and NI represents the number of
+                                                                          a duplication shuffler as shown in Fig. 5. The duplication
+activations multiplied by one weight. BRAMAC only exploits
+                                                                          shuffler is composed of four 4-to-1 mux, all controlled by a
+the computation parallelism of DNNs through activation-
+                                                                          decoder. The 32-bit weight vector read from the main BRAM
+sharing, i.e., it can only multiply the same activation with
+                                                                          array is divided into 4 slices (A, B, C, D) and sent to all 4-to-1
+many weights by keeping NI = 1 and scaling NW . On
+                                                                          muxes. The decoder receives a 2-bit address addrDP to select
+the other hand, the 4 BPEs in M4BRAM can receive dif-
+                                                                          a weight slice and duplicates it 1, 2, or 4 times depending
+ferent activations and multiply them with the same weight
+                                                                          on the duplication factor DP-sram (i.e., NI ). For example, if
+to also exploit weight-sharing. Fig. 4 shows three different
+                                                                          DP-sram = 1, then addrDP is ignored and the 4 BPEs will
+parallelism configurations supported by M4BRAM when the
+                                                                          receive A, B, C, D, respectively, which gives the parallelism
+weight precision is 8 bits. The color-shaded area in each
+                                                                          configuration shown in Fig. 4(a). On the other hand, if DP-
+configuration represents 4 MAC2 that can be computed by
+                                                                          sram = 4, then an 8-bit weight slice will be selected based on
+4 BPEs, respectively.
+   The reasoning behind supporting different parallelism con-             addrDP and broadcast to all BPEs, which gives the parallelism
+figurations is that scaling only NW can lead to low hardware              configuration shown in Fig. 4(c).
+utilization for DNNs that do not exhibit enough activation-               E. CIM Instruction Design
+sharing parallelism, as demonstrated in a recent study from
+                                                                             Fig. 6 shows M4BRAM’s CIM instruction format. Before
+Intel [28]. The study compares the hardware utilization of a
+                                                                          starting a MAC2 operation, the eFSM needs 2 cycles to
+tiled DNN accelerator across various parallelism configura-
+                                                                          receive 2 CIM instructions, which contain information for
+tions and DNNs, and shows that finding a balanced parallelism
+                                                                          2 weight/activation vectors, respectively. The port-A address
+configuration based on the DNN’s topology can significantly
+                                                                          contains row and column addresses (addrRow and addrCol)
+improve the hardware utilization and performance. Hence,
+                                                                          of a weight vector that needs to be copied from the main
+compared to BRAMAC which only supports one parallelism
+                                                                          BRAM array to BPE. It also includes a 2-bit addrDP to
+configuration (i.e., NI = 1), M4BRAM has the potential to
+                                                                          control the duplication shuffler. The port-A data contains 4
+achieve higher performance by flexibly adjusting its paral-
+                                                                          input activations to be multiplied by the weight vector in
+lelism configuration for specific DNNs. Section V-E will quan-
+                                                                          4 BPEs. Additional control information is encoded in each
+tify the benefits of M4BRAM over BRAMAC for accelerating
+                                                                          BRAM’s 4-bit byte-enable signal which is supported by both
+various DNNs.
+                                                                          Intel and Xilinx BRAMs. The inClr can be any M20K control
+D. Duplication Shuffler                                                   signal that is unused by the main BRAM array during the
+   In conventional FPGA accelerators with the compute engine              compute mode. When inClr is activated, the input activation
+consisting of only DSP and soft logic, the same weight read               sign and precision can be changed to support layer-wise mixed
+from BRAM can be routed to different processing elements                  activation precision. When inClr is deactivated, the byte-
+and multiplied by different activations to effectively increase           enable will contain flags to control the MAC2 operation.
+NI . In other words, the same weight must be duplicated in                F. Mixed-Precision Support
+different processing elements to enable weight-sharing. To
+                                                                             The proposed CIM instruction design allows M4BRAM’s
+realize such weight duplication in M4BRAM, we propose
+                                                                          BPE to compute MAC2 with 2-/4-/8-bit weights and 2- to 8-bit
+  1 As described later in Section IV-G, we also propose a second M4BRAM   activations chosen dynamically. Fig. 7(a) shows the diagram
+variant with a 7-row × 64-column dummy BRAM array in each BPE.            of a BPE consisting of a 7-row × 32-column dummy BRAM
+

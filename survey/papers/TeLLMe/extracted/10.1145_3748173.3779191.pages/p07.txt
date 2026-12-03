@@ -1,0 +1,143 @@
+FPGA ’26, February 22–24, 2026, Seaside, CA, USA                                                                        Ye Qiao, Zhiheng Chen, Yifan Zhang, Yian Wang, & Sitao Huang
+
+
+                                                                                                                                 1   -1   0   1
+architecture [27] employs the interleaved pairing from eq. 1 . Al-
+though this pattern aligns well with the highly parallel and flexible                                                                Group size
+                                                                                                                                                             RMS Weight
+memory systems of GPUs, it is fundamentally mismatched with
+                                                                                                                                      index width
+                                                                                                                                                                Buf           TLMM Engine
+            1.58bit                      RMS
+streaming hardware           architectures.          In our FPGA-based streaming
+                                                 256bit
+                                       weight AXI data
+                         TL-table
+               1
+design, data flows      through
+                           index
+                                       a   function-level
+                                        FP16
+                                                             pipeline via FIFOs. The              bit index
+                                                                                                   vector
+                                                                                                                                256 x 3 bit
+non-contiguous access      B bitpattern required by the interleaved pairing
+              -1                        Index
+                          Indexto stall while buffering and gathering all ele-
+                                                                                                                                 AXI data
+                                                                                                                                                    Weight Access Weight Buffer
+would force
+       G     the pipeline              vector
+
+               0
+ments for a given     head. By contrast,B bit    16+BT
+                                                    the consecutive pairing from eq.                           Zero padding                                                        Management
+                                       Index       bit
+                                                                                                                                                                                   Unit (WBMU)
+2 applied to data within   B bit a packed-vector
+                                        B bit
+                                                          is more hardware-friendly.                              FP16
+                                                                                                                                                     Weight Load
+                     T    Index                                                                                 RMS Weight
+This approach simplifies               Indexaccess, reduces FIFO dependencies,
+                                    data
+                                        B bit
+and enables a lower initiation         Index
+                                              interval. To preserve mathematical
+                                                  zero                                                        AXI HP0                AXI DATA
+equivalence with theB LLaMA-style
+                              bit
+                                                    implementation while leverag-
+                                                  pad                                                                     AXI
+                          Index                                                                                                      AXI DATA         port      port   port     port   port   port
+ing the benefits of consecutive access, a lossless transformation is                                          AXI HP1
+                                                                                                                          SMC                          A         B      A        B      A      B
+necessary for query and key weight matrices. This transformation,                                             AXI HP3                AXI DATA           URAM 0            URAM 1         URAM 2
+
+applied on a per-head basis, follows the index exchange formula
+below, which converts the weight organization from the interleaved                            Figure 5: The WBMU and AXI data packing strategy. The green
+to the consecutive pattern: zero                                                              arrows denote the connection to the weight access, and the yellow
+                                           pad                                                arrows are connected to the weight load module.
+               ( (2𝑡 )            (𝑡 )
+                 w𝑁 ⇔ w𝑁                                            𝑑ℎ
+                      ℎ
+                    (2𝑡 +1)
+                                    ℎ
+                                      (𝑑 /2+𝑡 )         for 0 ≤ 𝑡 <    .          (3)
+                 w𝑁          ⇔ w𝑁 ℎ                                  2                        given by
+                      ℎ            ℎ
+
+                                                                                               𝑇 × (𝑁 TB ×LUTtree + 𝑄 ×𝑁 TB ×LUTentry + 𝑄 ×LUTlp ) ≤ LUTmax,
+3.4     Weight Buffer Management Unit (WBMU)                                                                                                               (5)
+3.4.1 Analytical Parameter Selection for TLMM based on Optimal                                Moreover, to enable the parallel read of 𝑄 trait, we will try to
+URAM Utilization. In the design of LLM accelerators, external mem-                            partition the target buffer array size of 𝑋 URAM × 𝑌URAM to ensure
+ory access for weights is a critical performance bottleneck, often                            the above memory banks are independent. Since each URAM is a
+dominating the latency of the decoding phase. This challenge is
+acute on edge FPGAs, where on-chip memory resources are limited.                                                                 Don't show the detailed
+                                                                                              dual-port memory [28], we partition the weight matrix cyclically
+                                                                                              with a factor of 𝑄/2. This strategy ensures that 𝑄 consecutive
+Among these resources, URAM is ideal for buffering large weight                               elements are placed in independent blocks, enabling parallel access.
+tensors. Insufficient on-chip buffer capacity for weights leads to                            These logical blocks are then mapped to physical URAMs based on
+significant performance degradation. When the required weights                                the memory depth. The total number of utilized URAMs 𝑈 can be
+cannot be stored on-chip URAM, the system must repeatedly access                              given as:
+off-chip memory via the AXI bus, which will be severely limited by                                      & 𝑌URAM
+                                                                                                          ( 𝑄/2 ) × ⌈ 𝑋𝐺URAM
+                                                                                                                              '
+the low DDR bandwidth of the edge FPGA. Therefore, this work                                                             ×𝑇 ⌉              𝑄
+proposes an analytical model for optimizing URAM utilization by                                    𝑈 =                          × 𝑐 URAM × , 𝑈 ≤ 𝑁 URAM, (6)
+                                                                                                                 4096                       2
+selecting the relevant TLMM parameters. This model provides a
+systematic approach to designing the on-chip weight buffer and                                where the term wrapped by the ceil gives the depth required in
+                                                                                              total for a single partitioned array, 𝑐 URAM  is the                                                       Phys
+                                                                                                                                        Accessed Indexcascade
+                                                                                                                                                      vectors in onefactor    to
+                                                                                                                                                                     read requset
+TLMM accelerators, ensuring optimal parameter selection for both
+modules within the memory constraints of edge devices.                                        build the required bitwidth, and there are 𝑄/2 blocks in total.
+   As introduced by the [28], the size of the URAM resource is set                            3.4.2 TLMM Weight Accessing.Q = 4 for parallelA  key Cylic
+                                                                                                                                             reading, challenge
+                                                                                                                                                         factor = 2 is supporting the
+as 72 bitwidth × 4096 depth, which can equal up to 16 BRAM18K                                 various TLMM dimensions presented in Sec. 3.2.1. The first two mat-                                 K_dim
+
+blocks. However, due to its fixed bitwidth of 72, the design of storage                       mul types share the dimension 𝑛 = 𝑑 model , so adapting to them pri-
+architecture is vital. We assume there are 𝑁 URAM URAM blocks in                              marily involves controlling memory access-1                   along  0 the
+                                                                                                                                                                       -1𝑘-dimension.
+                                                                                                                                                                             0 -1 0 -1 0 -1
+total in an edge FPGA. The total URAM memory size is 288𝐾𝑏 ×                                  However, a complication arises because the weight matrices for the
+𝑁 URAM . In our design, each of the units saves a weight index vector                                                                                      1 -1 1 -1 1 -1 1 -1 1
+                                                                                              up- and down-projections are transposes of each other, and the ad-
+                                                                                                                                        1                             3
+widx ∈ Widx and the bit width is 𝑇 ×𝐵 idx . On one hand, our goal is to                       dress stride is supposed to be different. Furthermore,       1 1 1the dimension1 1 1 1 1 1
+have a TL table as large as possible within the resource limitations;                         𝑑 ffn is not necessarily an even multiple of 𝑑 model . This dimensional
+on the other hand we want to make sure the bitwidth of URAM is                                                                                           -1 1 -1 1 -1 1 -1 1 -1
+                                                                                              mismatch prevents N_dim aligned memory access, which would necessi-
+fully utilized. Thus, largest number of TL table 𝑇 is set by                                  tate complex logic to handle unaligned                 0 weight
+                                                                                                                                                         -1 0indices   -1 0access. -1To0 -1 0 -1
+                                                                                              resolve this, we pad the weight buffers to make their dimensions
+                                                                                                                                             1            1 -1 4 1 -1 1 -1 1 -1 1
+                                           
+                                72 × 𝑐 URAM
+                         𝑇 =                  ,                      (4)                      evenly divisible, thereby ensuring        2 all memory accesses               are aligned.
+                                                                                              Moreover, the logical dimensions1𝑑 ffn and 1                         1 are1padded
+                                                                                                                                                                             1 to  1 be1 1 1 1
+                                   𝐵 idx
+                                                                                                                                                           𝑑 model
+where the factor 𝑐 URAM stands for the cascade factor that com-                               multiples of 𝑇 ×𝐺, resulting in the-1          dimensions           ′ and 𝑑 ′     . There-
+                                                                                                                 ′                              ′
+                                                                                                                                                     1 -1 ffn1 -1 model
+                                                                                                                                                               𝑑             1 -1 1 -1 1 -1
+bine 𝑐 URAM URAM together to get a larger bitwidth. The 𝑇 is also                             fore, 𝑋 URAM = 𝑑 FFN    and 𝑌URAM = 𝑑 model              . The WBMU contains an
+                                                                                                                             URAM 0           URAM 1        URAM    0   URAM 1      URAM 0 URAM 1     UR
+confined by the available LUT resource to ensure place and route                              address translation unit that converts a straightforward 2D soft-
+to implement the TLMM. The number of LUT can be utilized for                                  ware weight matrix index (𝑎, 𝑏) into a 3D-indexed physical address
+TLMM is LUTmax . According to Sec. 3.2.2, the constraint can be                               (𝑥, 𝑦, 𝑧). This scheme treats the cyclically partitioned URAM array
+                                                                                                                                                    Q = 4, Cylic factor = 2                          K_dim
+
+
+
+
+                                                                                        252                                          -1 0 -1 0 -1 0 -1 0 -1 0 -1 0 -1
+                                                                                                                                     1 -1 1 -1 1 -1 1 -1 1 -1 1 -1 1
+                                                                                                                                         1         3         5
+                                                                                                                                     1 1 1 1 1 1 1 1 1 1 1 1 1
+

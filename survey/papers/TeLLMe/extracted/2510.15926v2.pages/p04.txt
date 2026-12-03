@@ -1,0 +1,101 @@
+,
+,
+                                                                                                   Ye Qiao, Zhiheng Chen, Yifan Zhang, Yian Wang, and Sitao Huang
+
+                                                                                                                                     LUT setup loop
+attention (RPA) unit that get rid of the redundant attention mask
+during prefill stage to address ❷, ❸; (4) a decoding attention (DA)
+
+
+
+
+                                                                         Token Loop
+unit that match the vector-wise computation in decoding stage to                       8 6 5 2 3 11 -2 4 6 1 5 6 2 4 5 6 4 2 2 5 9
+
+address ❷, ❸; and (5) an RMSNorm unit combined with a find-max                                                                              Look-up loop
+operation for supporting the ABSMAX quantization, refered to as                          ADD /       ADD /       ADD /
+                                                                                       SUBSTRACT   SUBSTRACT   SUBSTRACT                 Feteched Index vectors
+RMS-MAX unit to address ❷.
+                                                                                                                           index    1 1 1 1 1 1
+   All modules are designed in a dataflow style to enable function-                                                        values
+
+
+
+
+                                                                                                                                                                  Group
+                                                                                                                                                                  size
+level pipelining. The DDR address ports are bound to distinct MAXI                       TL           TL         TL                 -1 -1 -1 -1 -1 -1
+                                                                                        table        table      table
+bundles, facilitating independent data streaming from DDR memory.                                                                   0 1 0 1 0 1
+                                                                                                                                    1 -1 1 -1 1 -1
+
+
+
+
+                                                                                                                                                                  Index vector
+Four temporary address ports are allocated for intermediate storage
+
+
+
+
+                                                                                                                                                                     length
+                                                                                                                                    1 1 1 1 1 1
+in DDR. The weight address ports handle weight loading, while
+                                                                             return                                                 -1 0 -1 0 -1 0
+the K cache and V cache address ports manage the prefill attention
+
+
+
+
+                                                                                                                                                           preprocessing
+                                                                                                                                                                               Offline weight
+                                                                             values                                                 1 -1 1 -1 1 -1
+KV return values and decoding attention input values, respectively.                             ACCUMULATOR                         1 1 1 1 1 1
+The relationship between these modules and the model’s software                                                                     -1 1 -1 1 -1 1
+                                                                                                Output row buffer
+logic is illustrated in Fig. 1.
+                                                                                      Online Looking up and Accumulation
+
+
+3.2    Table-Lookup Matmul (TLMM) Engine                                Figure 3: High Level Dataflow of TLMM (𝐺 = 3,𝑇 = 3, 𝑄 = 3)
+3.2.1 TLMM Engine Design. The TLMM method, illustrated in
+Fig. 3, consists of two main stages: offline weight preprocessing
+and online matrix multiplication. In the offline stage, the ternary     inter-iteration dependencies. After the first 𝑇 × 𝐺 entries of the A
+weight matrix W ∈ {−1, 0, 1}𝑛×𝑘 is partitioned into groups of size      matrix are processed, the 𝑚 values of the row of A are traversed in
+𝐺, which are then encoded into compact indices. This encoding           steps of 𝑇 × 𝐺 in the intermediate loop. Finally, the outermost loop
+yields 𝑁 TB = 3𝐺 unique combinations per group, requiring an index      traverses the different channels in A, corresponding to the tokens
+bitwidth of 𝐵 idx = ⌈log2 (3𝐺 )⌉ bits.                                  in the prefill stage of the LLM.
+   During the online stage, the matrix-vector product between the          As for the interaction with the weight buffer, Widx is loaded
+activation matrix A ∈ INT8𝑚×𝑛 and the preprocessed weight in-           onto the on-chip URAM in a single pack of DDR loading requests
+dices is computed. For each output vector o, a group of 𝐺 INT8          for each ternary linear operation and fully decouple with the com-
+activation values is fetched to dynamically generate a small TL         putation of TLMM to prevent the compute engine from stalling.
+table implemented by distributed RAM. This table is populated           Moreover, our TLMM engine supports 3 sizes in the TLMM: 𝑞, 𝑘, 𝑣, 𝑜
+by a pre-computation unit of adder/subtractor trees and stores all      projection sized 𝑑 model × 𝑑 model , up and gate projection in FFN sized
+𝑁 TB possible partial sums for the current activations, with each       𝑑 model × 𝑑 ffn , and down projection in FFN sized 𝑑 ffn × 𝑑 model . This
+entry sized at a bitwidth of 𝐵 TB = 8 + ⌈log2 𝐺⌉ to prevent overflow.   is also supported by the WBMU to convert the high-level address
+The preprocessed weight indices are then used to look up these          in weight matrices into a physical URAM access address, and ad-
+partial sums from the TL table. To support the parallel multiple        ditional zero-padding weight indices will be added to support the
+read requests of 𝑄 of 𝑇 TL tables, each TL table has to duplicate       𝑇 × 𝐺 parallelism and transpose relationship between up and down
+𝑄 times, resulting in the TL table size of 𝐵 TB × 𝑁 TB × 𝑄 × 𝑇 . Fi-    projection. The detailed architecture will be presented in Sec. 3.4.
+nally, these values are accumulated to produce the output vector
+o ∈ INT321×𝑘 , which is pushed into the stream first-in-first-out       3.2.2 Comparison between Different Ternary Matrix Multiplication
+unit (FIFO) channel for subsequent operations. To better vectorize      Designs. In general, three methods can be employed to implement
+the TLMM and facilitate efficient on-chip URAM access, the con-         TLMM using FPGA fabric. Method 1 is a naive implementation
+secutive 𝑇 indices can be grouped into an index vector, enabling        that employs straightforward selection logic to pass, negate, or
+simultaneous access to different TL tables. The weight index vector     zero out the input value based on the ternary weight. Method 2
+                                                 𝑛
+matrix can be rewritten as Widx ∈ {𝐵 idx,𝑇 } 𝑇 ×𝐺 ×𝑘 .                  partially stores results in a TL table. By exploiting the symmetry
+   Regarding the scheduling in Fig. 3 with 𝐺 = 4, 𝑇 = 3, and 𝑄 = 3      of ternary weights (+1, –1), only entries corresponding to positive
+and the detailed architecture in Fig. 4a, the innermost loop first      weights are stored. The number of required entries is given by
+performs vector operations to establish the 𝑇 TL tables through the     𝑁 TB = (3𝐺 − 1)/2, where 𝐺 is the group size and the subtracted
+precompute tree in parallel, based on the first unpacked𝑇 ×𝐺 entries    unit accounts for the all-zero state. However, to support 𝑇 × 𝑄
+of the A matrix from the stream FIFO channel. Then, leveraging the      parallel reads, this scheme requires extra logic to identify negative
+multiple reading traits of multiple independent partitioned URAM        indices and invert the corresponding outputs retrieved from the
+blocks (array partition strategy and parameter will be detailed in      table. The third method—our implementation—stores all possible
+the 3.4), 𝑄 widx ∈ Widx index vectors are processed in parallel for     entries in the TL table, totaling 𝑁 TB = 3𝐺 . This eliminates the need
+TL table addressing, returning 𝑄 × 𝑇 outcomes. The corresponding        for additional selection logic and enables a purely lookup-based
+TL table return values are then accumulated in INT32 into an output     addressing scheme for 𝑇 ×𝑄 parallel reads. As for resource analysis,
+buffer of size 𝑘. The 𝑘 index vectors on each row of 𝑊 are traversed    the LUT resources for precomputation can be estimated as
+in steps of 𝑄. The TL table addressing and accumulation process
+can be fully pipelined with an interval of one cycle, as there are no                                    LUTPRE = 𝑇 × 𝑁 TB × LUTtree,                                             (1)
+

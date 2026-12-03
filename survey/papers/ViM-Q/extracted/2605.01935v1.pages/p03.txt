@@ -1,0 +1,76 @@
+                                                                         1    def PerBlock_APoT_WeightQuant(w, B, Q):
+                                                                         2        """
+                                                                         3        w : weights, B : block size, Q : APoT levels
+                                                                         4        """
+                                                                         5        # 1. Reshape tensor into blocks
+                                                                         6        w_blk = reshape(w, (-1, B))
+                                                                         7        # 2. Compute Per-Block Scale
+                                                                         8        s = max(abs(w_blk), axis=1)
+                                                                         9        # 3. Normalize and Clip
+                                                                        10        w_n = clamp(w_blk / s, -1, 1)
+                                                                        11        # 4. Extract Sign and Magnitude
+                                                                        12        sign = sign(w_n)
+                                                                        13        mag = abs(w_n)
+                                                                        14        # 5. Map Magnitude to nearest APoT level
+                                                                        15        idx = argmin(|mag - Q|)
+                                                                        16        val = Q[idx]
+                                                                        17        return val, sign, s
+Figure 2: Input images and the corresponding input activation distri-
+butions of the output projections at the 22nd layer in the tiny ViM             Figure 3: Post-training per-block APoT weight quantization.
+model variant.
+                                                                             Table II: Basis components for 4-bit APoT weights. The final 8
+prior art [22]–[24], [27]–[29], [37], [38], we retain the SSM                quantization levels are formed by the set {c + f |c ∈ bC , f ∈ bF }.
+                                                                                     Basis Group        Exponent Values (k)    Numerical Values
+module in high precision to avoid severe error accumulation                        Coarse Basis (bC )        {1, 2, 4}        {0, 2−1 , 2−2 , 2−4 }
+from recurrent state updates. Activation quantization faces                         Fine Basis (bF )           {3}                 {0, 2−3 }
+dual challenges. First, similar to other large vision models,
+ViM exhibits persistent channel-wise outliers driven by weight               C. Per-Block Additive Power-of-Two Weight Quantization
+distributions [22]–[24]. Second, the model generates highly                     We replace standard uniform weight quantization with an
+dynamic, input-dependent per-token outliers [22], [24]–[26],                 aggressive 4-bit per-block Additive Power-of-Two (APoT)
+[29], as shown in Figure 2. This compound variability renders                scheme. APoT restricts quantization levels to sums of power-
+standard static quantization ineffective. Regarding weights, the             of-two terms, enabling non-uniform distribution that allocates
+distribution is typically Gaussian, making uniform quantiza-                 higher resolution near zero, where most weights reside [43]–
+tion inefficient as it wastes quantization levels on sparse tails.           [47]. Crucially, this structure allows hardware to replace costly
+Consequently, a non-uniform scheme is essential to minimize                  multiplications with logic-efficient bit-shift operations.
+bit-width without compromising accuracy.                                        Per-Block Granularity. A major challenge in low-bit quan-
+                                                                             tization is weight outliers, which skew dynamic ranges and
+A. Per-Channel Activation Smoothing                                          degrade precision. Per-channel scaling is often too coarse to
+                                                                             mitigate this. To address this, we implement fine-grained per-
+   We quantize activations to INT8 to exploit FPGA-native                    block quantization as illustrated in Figure 3. By reshaping the
+integer arithmetic. To mitigate channel-wise outliers, we                    weight tensor into small, independent blocks with dedicated
+adopt smoothing [41], [42] to redistribute quantization dif-                 scaling factors, we ensure outlier influence is isolated to local
+ficulty from activations to weights via scaling factors sj =                 regions, significantly preserving fidelity [31], [48], [49].
+max(|Xj |)α / max(|Wj |)1−α , where Xj denotes the j-th ac-
+                                                                                4-bit APoT Construction. We utilize a 4-bit format com-
+tivation channel, Wj denotes the corresponding weights, and
+                                                                             prising 1 sign bit and 3 magnitude bits. To optimize represen-
+α = 0.5 is the balancing hyperparameter. To minimize runtime
+                                                                             tational capacity, the magnitude indexes 8 levels constructed
+overhead, we fuse the smoothing operation directly into the
+                                                                             via a split-basis approach: a 2-bit Coarse Basis bC and a 1-bit
+weights. Smoothing is arithmetically equivalent to scaling
+                                                                             Fine Basis bF . As detailed in Table II, the final magnitude
+down the upstream weights while proportionally scaling up the
+                                                                             val = c + f is the sum of one element from each group.
+downstream weights. This allows for offline transformation,
+                                                                             This hierarchical construction maintains high accuracy by
+requiring the explicit insertion of a smoothing layer only when
+                                                                             effectively covering the weight distribution while dramatically
+nonlinearities interrupt linear layers.
+                                                                             reducing the memory footprint.
+B. Dynamic Per-Token Quantization                                                         IV. H ARDWARE D ESIGN OVERVIEW
+   While smoothing alleviates channel outliers, static activation               The ViM-Q architecture follows a modular, streaming design
+quantization remains suboptimal. A fixed scale derived from                  where specific ViM functions are implemented as standalone
+a calibration set must guard against rare extremes, resulting                engines. Each engine integrates local BRAM buffers and
+in conservative scaling that underutilizes the INT8 range                    dedicated burst loaders to maximize AXI bandwidth, while
+and risks clipping on unseen inputs. To address this, ViM-Q                  supporting runtime configuration via control parameters (e.g.,
+implements dynamic per-token quantization. For each token,                   feature dimensions and patch counts). Operating on a tiling-
+a dedicated unit calculates the real-time absolute maximum                   based dataflow, engines process partitioned input tiles im-
+to derive an optimal scaling factor. This maximizes dynamic                  mediately upon arrival, communicating via lightweight FIFO
+range utilization, preserving information that is otherwise lost             buffers. This decoupled pipeline facilitates concurrent exe-
+under static activation quantization schemes.                                cution across modules, effectively hiding memory latency
+
+
+
+                                                                        3
+

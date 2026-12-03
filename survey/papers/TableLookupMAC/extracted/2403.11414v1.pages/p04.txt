@@ -1,0 +1,67 @@
+FPGA ’24, March 3–5, 2024, Monterey, CA, USA                 Daniel Gerlinghoff, Benjamin Chen Ming Choong, Rick Siow Mong Goh, Weng-Fai Wong, and Tao Luo
+
+
+   By computing the outer sum iteratively, the required number of              𝐷𝐷𝑖𝑖
+input bits of the LUT hardware drops from 𝐺 · 𝐵𝑎 to only 𝐺. We
+                                                                                                                           TLMAC               64
+                                                                                                                             PE                     𝐷𝐷𝑘𝑘
+define the constraint 𝐺 ≤ 6, which prevents the operation from                                                     𝐷𝐷𝑘𝑘                 𝐷𝐷𝑝𝑝
+exceeding the number of inputs on a LUT-6. LUTs are parallelised                                                          act    psum
+only along the output dimension, with the number of LUTs cor-
+responding to the number of output bits. It can be expressed by                                                3          step
+Equation 4.                                                                                                2
+                                                                                                       1
+                                                                                                  𝟎𝟎                                                       𝐷𝐷𝑜𝑜
+                                              
+                      𝑁 lut = 𝐵 𝑤 + log2 (𝐺) = 𝐵𝑙                  (4)                          𝐷𝐷𝑠𝑠
+   We denote a group of 𝑁 lut LUTs cascaded at the output as a LUT            Figure 2: A window of 1×𝐷𝑘 with 𝐷𝑘 = 3 values from the input
+array. Such an array produces a MAC result of width 𝐵𝑙 . That is              tensor are passed to the TLMAC PE along with the current
+enough to represent the maximum sum of 𝐺 weights each having                  step index 0 along the 𝐷𝑠 dimension. Using all 3 kernel rows
+a size of 𝐵 𝑤 , in case all input bits are set to 1. While the num-           in parallel, the PE produces partial sums in three rows of the
+ber of LUTs is independent of 𝐵𝑝 , a 𝐵𝑝 -bit adder is necessary to            output feature map, spanning 64 channels. While the first
+accumulate the partial sums 𝑝 between the serial iterations.                  row is fully completed, other ones are pending accumulation
+   We refer to a set of 𝐺 weights as a weight group. When choosing a          with partial sums generated from values in the subsequent
+𝐺 < 6, not all inputs of the LUT-6 are utilised. And since LUTs have          rows of the input feature map.
+the ability to implement any arbitrary function, these unused input
+bits can be repurposed as an additional select signal 𝑠. According to
+Equation 5, LUT arrays can store a total of 𝑁 clus different weight               Convolution layers use square kernel dimension of size 𝐷𝑘 × 𝐷𝑘 ,
+groups that can be applied mutually exclusively to the input acti-            with the
+                                                                                      most common values being 3 or 1. We define a weight group
+vation bits 𝑎𝑏𝑔 . With the additional selection, 𝐺 · 𝑁 clus weights are       W = 𝑤 0, . . . , 𝑤 𝐷𝑘 −1 as a single row of a kernel. With the layer
+stored in 𝑁 lut LUTs, significantly decreasing the LUTs-per-weight            weights having dimensions 𝐷𝑖 and 𝐷𝑜 , representing the number of
+ratio compared to the bit-parallel implementation. Using our exam-            input and output channels, respectively, the layer contains a total
+ple from above with 4-bit weights and 𝐺 = 2, the LUT-to-weight                of 𝐷𝑘 · 𝐷𝑖 · 𝐷𝑜 weight groups.
+ratio is 𝐺 𝑁 lut       5
+           ·𝑁 clus = 2·16 = 0.16 – a more than 100-fold reduction                 LUT arrays are parameterised with 𝐺 = 𝐷𝑘 to handle the MAC
+of resources. The hybrid bit-serial implementation makes table                operation of one kernel row, and storing up to 𝑁 clus selectable
+lookup-based computing accessible to current FPGA devices.                    weight groups. To accommodate all weight groups within the layer,
+                                                                              the TLMAC PE contains a total of 𝑁 arr such units, with the inputs
+                               𝑁 clus = 26−𝐺                       (5)        signals shared among them. How exactly the weight groups are
+                                                                              allocated to the LUTs will be the topic of Section 5.
+    Comparing purely bit-parallel to hybrid bit-serial implementa-                Independently, our PE is configured to produce 𝐷𝑝 parallel out-
+tion reveals a trade-off between area and latency. Although the first         puts and accumulate the partial sums over 𝐷𝑠 sequential inputs,
+approach achieves single-cycle completion of the MAC operation, it            whereby 𝐷𝑠 𝐷𝑝 = 𝐷𝑜 𝐷𝑖 𝐷𝑘 . The exact values for dimensions 𝐷𝑝 and
+consumes orders of magnitude more resources. Conversely, hybrid               𝐷𝑠 are, again, subject to higher-level dataflow adjustments, such as
+operation, takes 𝐵𝑎 times more cycles to finish. However, the bene-           tiling, loop unrolling or loop interchange [22]. For this work, we
+fit of bit-serial implementation being scalable far outweighs its cost        set 𝐷𝑝 = 64 · 𝐷𝑘 . That simultaneously produces partial sums for
+in terms of reduced speed. More control over this trade-off is pro-           all kernel rows spanning 64 output channels, based on the same
+vided with parameter 𝐺. While a higher 𝐺 increases computational              set of 𝐷𝑘 input values. Parallelising the input channels 𝐷𝑖 is not
+parallelism, more LUTs are demanded to store the weight groups.               possible with a single PE since additional LUT inputs would be
+But matching 𝐺 with the size of weight groups already present in              required. Consequently, the sequential dimension is formed by the
+the neural network is another aspect to be considered, as shown in            input channel dimension and the remaining fraction of 𝐷𝑜 in cases
+the next section.                                                             where it exceeds 64. Hence, 𝐷𝑠 = 𝐷𝑖 · 𝐷64𝑜 .
+                                                                                  Figure 2 visualises the input and output shapes and their context
+3.2    Applying TLMAC to Convolution Layers                                   within the input and output activation tensors. The 1 × 𝐷𝑘 window
+The convolution operation in a neural network is used to spatially            slides across the input feature map in a row-major order, stepping
+filter a three-dimensional feature map by sliding a convolution ker-          through the 𝐷𝑠 dimension at every window position. At each of
+nel across it. The weights are four-dimensional for the convolution           those steps, three output feature rows are computed in parallel.
+to result in a three-dimensional feature map of same or different             Once the last step is finished, the convolution operation for the first
+size as the input. While the convolution layer involves a deep hi-            row is complete. The other two are buffered in a partial sum memory
+erarchy of loops over many dimensions, our focus in this study is             to be further accumulated when processing the input values in the
+primarily on the lowest levels of these loops, as these are the ones          next row below.
+deployed on the TLMAC processing element. It is worth noting                      From here on, we denote the format of the weights in terms
+that dataflow optimisations at higher levels of the hierarchy remain          of parallel and sequential dimensions, as opposed to input and
+a possibility, orthogonal to the TLMAC implementation, and fall               output channels. For our case, the weight tensor is reshaped
+                                                                                                                                                  from
+outside the scope of this paper.                                              [𝐷𝑜 , 𝐷𝑖 , 𝐷𝑘 , 𝐷𝑘 ] to a tensor of weight groups with size 𝐷𝑠 , 𝐷𝑝 , 𝐷𝑘 .
+

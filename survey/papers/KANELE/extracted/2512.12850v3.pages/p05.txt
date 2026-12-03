@@ -1,0 +1,62 @@
+KANELÉ: Kolmogorov–Arnold Networks for Efficient LUT-based Evaluation                              FPGA ’26, February 22–24, 2026, Seaside, CA, USA
+
+
+Table 1: Summary of KAN training parameters. The first group influences the accuracy through spline representation, the
+second group encodes the hardware architecture, and the third group determines pruning policy which affects hardware
+architecture.
+
+ Symbol       Description                                                    Impact
+ 𝐺            Grid size (number of intervals)                                Controls spline resolution; accuracy only
+ [𝑎, 𝑏]       Grid range (spline domain)                                     Defines support of basis functions; accuracy only
+ 𝑆            Spline order                                                   Smoothness and flexibility; accuracy only
+ 𝑑𝑙           Layer dimensions                                               Affects model capacity and resource usage
+ 𝑛𝑙           Layer bitwidth (QAT precision)                                 Direct trade-off between accuracy and resource cost
+ 𝑇            Pruning threshold                                              Governs sparsity and LUT reduction and accuracy tradeoff
+ 𝑡0           Warmup start epoch                                             Determines when pruning warmup starts
+ 𝑡𝑓           Warmup target epoch                                            Affects pruning warmup rate
+
+
+trained, pruned, and quantized PyTorch KAN, each surviving con-
+nection is translated into an L-LUT. For every active edge, the input
+state space is enumerated and the KAN layer’s pre-activation re-
+sponse is evaluated and quantized. This produces per-connection
+truth tables stored as compact JSON files, yielding a determinis-
+tic, bit-accurate mapping of the model into integer-valued L-LUTs.
+The representation preserves quantization and sparsity, enabling
+efficient FPGA deployment.
+
+4.1.3 RTL File Generation. From the L-LUT graph, we generate a
+complete RTL design for FPGA deployment. The tool emits VHDL
+sources for the KAN core, per-layer packages, LUT entities, and
+memory initialization files encoding the truth tables. A configu-
+ration package specifies bit widths, signal types, and accumulator
+sizes. Each L-LUT is instantiated as a memory-mapped component,
+organized into layers, with balanced adder trees for output accu-
+mulation. Pipeline registers are inserted between layers to improve     Figure 5: Balanced, pipelined adder tree for computing one
+clocking and shorten critical paths. The result is a self-contained     neuron activation with 𝑛𝑎𝑑𝑑 = 2.
+firmware bundle that includes simulation testbenches, initialization
+vectors, and Vivado build scripts—supporting functional simulation,
+latency evaluation, and FPGA synthesis.                                 introduce pipelining at two levels: (i) within adder trees that accu-
+                                                                        mulate outputs of multiple Logical-LUTs (L-LUTs) per channel, and
+                                                                        (ii) between consecutive network layers.
+4.1.4 Synthesis and Place & Route. We synthesize the generated
+RTL with Vivado 2024.1, targeting the xcvu9p-flgb2104-2-i                  Adder Tree Pipelining. Each neuron computes a weighted sum
+FPGA for benchmarking against LUT-based networks, and the               of active inputs via a reduction tree over L-LUT outputs. A naïve
+xczu7ev-ffvc1156-2-e FPGA for comparison with prior KAN                 single-stage sum creates a long combinational path, thereby limiting
+works. To ensure fairness and consistency with prior works, we          frequency. Instead, we implement a balanced, pipelined adder tree
+use settings that isolate core delay and area, specifically Vivado’s    with registers after each stage. At each stage up to 𝑛 add inputs are
+Flow_PerfOptimized_high mode with Out-of-Context synthe-                combined, reducing fan-in and distributing additions over multiple
+sis, allowing each module to be compiled independently. While the       cycles. The depth is
+maximum clock is ultimately limited by the FPGA’s global clock,                                         l            m
+LUT-centric designs such as KANELÉ typically sustain high fre-                                depthℓ = log𝑛add (𝑁 ℓ ) ,
+quencies, making the computational core unlikely to be the critical
+                                                                        as shown in Figure 5 for 𝑛 add = 2. At the end of the adder tree,
+path in larger systems. The target clock period is therefore chosen
+                                                                        quantization and saturation of the sum are performed to make
+relative to network size, following prior work.
+                                                                        the output consistent with the subsequent layer’s input. This is
+                                                                        taken into account during training, preventing any degradation in
+4.2       Pipelining Strategies                                         accuracy.
+Efficient pipelining is crucial for achieving high FPGA clock fre-        Inter-Layer Pipelining. Pipeline registers are also inserted be-
+quencies while maintaining low latency across KAN layers. We            tween layers, capturing saturated outputs before feed-forward. This
+

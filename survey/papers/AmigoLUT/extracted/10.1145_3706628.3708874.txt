@@ -1,0 +1,918 @@
+ Greater than the Sum of its LUTs: Scaling Up LUT-based Neural
+                   Networks with AmigoLUT
+                   Olivia Weng                                         Marta Andronic                                   Danial Zuberi
+              oweng@ucsd.edu                                       Imperial College London                   University of California San Diego
+      University of California San Diego                                 London, UK                                San Diego, CA, USA
+            San Diego, CA, USA
+
+                   Jiaqing Chen                                         Caleb Geniesse                         George A. Constantinides
+            Arizona State University                             Lawrence Berkeley National                       Imperial College London
+                Tempe, AZ, USA                                          Laboratory                                      London, UK
+                                                                     Berkeley, CA, USA
+
+                    Nhan Tran                                         Nicholas J. Fraser                         Javier Mauricio Duarte
+           Fermi National Accelerator                           AMD Research and Advanced                             Ryan Kastner
+                  Laboratory                                          Development                           University of California San Diego
+                Batavia, IL, USA                                     Dublin, Ireland                              San Diego, CA, USA
+
+Abstract                                                                            Duarte, and Ryan Kastner. 2025. Greater than the Sum of its LUTs: Scaling
+Applications like high-energy physics and cybersecurity require                     Up LUT-based Neural Networks with AmigoLUT. In Proceedings of the 2025
+                                                                                    ACM/SIGDA International Symposium on Field Programmable Gate Arrays
+extremely high throughput and low latency neural network (NN)
+                                                                                    (FPGA ’25), February 27–March 1, 2025, Monterey, CA, USA. ACM, New York,
+inference. Lookup-table-based NNs address these constraints by                      NY, USA, 11 pages. https://doi.org/10.1145/3706628.3708874
+implementing NNs as lookup tables (LUTs), achieving inference
+latency on the order of nanoseconds. Since LUTs are a fundamental                   1    Introduction
+FPGA building block, LUT-based NNs efficiently map to FPGAs.
+LogicNets (and its successors) form one class of LUT-based NNs                      Machine learning has become increasingly prevalent in areas such
+that target FPGAs, mapping neurons directly to LUTs to meet low                     as high-energy physics, cybersecurity, and autonomous vehicles [10,
+latency constraints with minimal resources. However, it is difficult                12, 18, 29, 31]. Many of these domains require extremely high
+to build larger, more performant LUT-based NNs like LogicNets                       throughput and low latency. For example, at the CERN Large Hadron
+because LUT usage increases exponentially with respect to neu-                      Collider (LHC), the Compact Muon Solenoid experiment [8] runs
+ron fan-in (i.e., number of synapses × synapse bitwidth). A large                   particle collision experiments that generate data rates of ∼40 TB/s,
+LUT-based NN quickly runs out of LUTs on an FPGA. Our work                          which physicists need to compress in real time (≤25 ns) to lower
+AmigoLUT addresses this issue by creating ensembles of smaller                      the data bandwidth to a level that their system can handle [10, 12].
+LUT-based NNs that scale linearly with respect to the number                           Recently, lookup-table-based neural networks (NNs) such as Log-
+of models. AmigoLUT improves the scalability of LUT-based NNs,                      icNets [29] and NeuraLUT [4] have sought to meet this demand
+reaching higher throughput with up to an order of magnitude fewer                   for ultra low-latency, high-throughput NNs. For instance, Logic-
+LUTs than the largest LUT-based NNs.                                                Nets achieve efficient computation by carefully mapping neurons
+                                                                                    to lookup tables (LUTs), a fundamental building block of field-
+CCS Concepts                                                                        programmable gate arrays (FPGAs). This makes LUT-based NNs
+                                                                                    efficient, yielding high throughput and low latency implementa-
+• Hardware → Reconfigurable logic and FPGAs; Hardware-
+                                                                                    tions while sacrificing some accuracy compared with dense NNs.
+software codesign; • Computing methodologies → Neural net-
+                                                                                       However, it is challenging to create more accurate LUT-based
+works.
+                                                                                    NNs because LUT usage increases exponentially (Ω(2𝑛 )) with re-
+                                                                                    spect to neuron fan-in (i.e., 𝑛 = number of synapses × synapse
+Keywords                                                                            bitwidth). As such, LUT-based NNs must be heavily quantized and
+Edge AI; FPGA; hardware-software codesign; neural networks                          very sparse to efficiently map to FPGA LUTs, which are 6 inputs or
+ACM Reference Format:                                                               less. LUT-based NNs have a fundamental tradeoff between input
+Olivia Weng, Marta Andronic, Danial Zuberi, Jiaqing Chen, Caleb Geniesse,           size and LUT size because LUT size increases exponentially with
+George A. Constantinides, Nhan Tran, Nicholas J. Fraser, Javier Mauricio            input size. The standard method of improving NN accuracy [1, 7] by
+                                                                                    increasing NN depth, width, and neuron fan-in fails for LUT-based
+                This work is licensed under a Creative Commons Attribution Inter-
+                national 4.0 License.                                               NNs because they quickly run out of the available LUTs on an FPGA
+                                                                                    due to exponential scaling. As a result, scaling up LogicNets by
+FPGA ’25, February 27–March 1, 2025, Monterey, CA, USA                              increasing NN size and density presents a poor tradeoff because we
+© 2025 Copyright held by the owner/author(s).
+ACM ISBN 979-8-4007-1396-5/25/02                                                    get minimal accuracy increase at the cost of exponential increases
+https://doi.org/10.1145/3706628.3708874                                             in LUT usage as well as decreases in throughput.
+FPGA ’25, February 27–March 1, 2025, Monterey, CA, USA                                                                        Olivia Weng et al.
+
+
+    Previously, researchers have increased model accuracy through       and NeuraLUT (2) analyzing ensembles using novel diversity plots
+ensemble learning (ensembling) [11, 15, 24, 33, 35]. Ensembling         and disagreement metrics to better understand their performance,
+increases model accuracy by having multiple, weaker NNs work            and (3) introducing AmigoLUT, an ensemble learning framework
+together to make a decision. The idea behind ensembling is that         that efficiently maps ensembles of LUT-based NNs to FPGAs.
+the whole is greater than the sum of its parts; by having multiple
+NNs work together, we can achieve better performance than any
+one model individually. Prior work [6, 14] often forms ensembles of     2     Background & Related Work
+many small and weak models to promote diversity in the decision         This section reviews relevant background on ensembling and re-
+each model makes (i.e., they must disagree with each other to an        lated work on LUT-based NNs.
+extent [28]). Otherwise, if all the models always agree with each
+other, then there is no benefit to combining them together. Through
+this “diversity of thought,” the ensemble can make a better decision    2.1    Ensembling
+as a group. Since LUT-based NNs are constrained by neuron fan-in,       Ensembling has been studied in the fields of statistics and machine
+they must be extremely sparse and quantized to avoid an explosion       learning for decades, and it has shown notable improvements in per-
+in LUT usage, sacrificing some accuracy and making them relatively      formance [6, 14, 15, 35]. While there are many ensembling methods
+weak NNs. As a result, LUT-based NNs are good candidates for            to choose from, we start with three seminal ensembling methods:
+ensembling.                                                             averaging [35], bagging [6], and AdaBoost [14]. The goal of each
+    Our work AmigoLUT1 creates ensembles of smaller LUT-based           method is to promote diversity among the ensemble members so
+NNs to improve accuracy, scaling up performance linearly with           that together they can make a decision better than any one model
+respect to the number of models rather than exponentially with          could individually.
+respect to neuron fan-in. Although AmigoLUT does not achieve               Averaging involves taking the average of the outputs of all en-
+higher accuracy or lower LUT usage than recent state-of-the-art         semble members. Averaging introduces diversity by randomly ini-
+work [5, 16], our results show that, for certain lower accuracy         tializing each ensemble member’s weights differently, training them
+benchmarks, AmigoLUT increases throughput and reduces LUT               independently or dependently. In our work, we randomly initialize
+usage by over an order of magnitude. Thus, the goal of our paper        each model’s weights differently and backpropagate the averaged
+is to demonstrate the great potential of scaling up LUT-based NNs       outputs of the ensemble through each model, training the models
+with ensembling.                                                        dependently together as one.
+    How to apply ensembling to LUT-based NNs effectively presents          Bagging, an abbreviation of bootstrap aggregating, involves ran-
+many challenges: (1) which ensembling method should we use              domly sampling the training set with replacement to create a unique
+for LUT-based NNs? (2) how can we analyze their ensemble per-           training set per ensemble member, which is then each trained in-
+formance? (3) how can we implement these ensembles on FPGAs             dependently. These unique training sets introduce diversity into
+efficiently? Although many ensembling methods have been intro-          the ensemble because each ensemble member trains on different
+duced over the years [33, 35], it is not immediately clear which        distributions of the data. The ensemble members’ outputs can be
+one would work best on LUT-based NNs and why. Few ensembling            combined in many ways, but in our work, we average the outputs.
+studies have been completed on NNs that are both extremely sparse          AdaBoost is a subclass of boosting [35], which is an ensembling
+and quantized let alone LUT-based NNs [25, 32, 36]. Moreover,           method that trains each ensemble member sequentially, where each
+how to map LUT-based NN ensembles to FPGAs while minimizing             model’s performance informs how the subsequent model will be
+the resource overhead needed to combine the ensemble members            trained. AdaBoost, or adaptive boosting, achieves this by assigning
+together is non-trivial.                                                weights to each training sample, starting with equal weights. Ad-
+    In our paper, we tackle these challenges by evaluating three fun-   aBoost uses these weights to randomly sample from the training
+damental ensemble learning methods: averaging [35], bagging [6],        set. As each model trains, the weights of the training samples are
+and AdaBoost [14]. We study how LogicNets [29], PolyLUT [3]             adjusted based on how the model performs on them. The samples
+and NeuraLUT [4] ensemble together on two high-energy physics           with poor performance are assigned higher weight so that they are
+datasets [12] and the MNIST image classification dataset [34]. From     sampled more frequently when the next model trains. This way,
+our results, we find that averaging performs the best. We then ana-     each subsequent model targets training samples that the previous
+lyze our ensemble learning results using diversity and disagreement     models performed poorly on, in an effort to “boost” each other’s per-
+metrics. We introduce a new diversity plot for visualizing ensemble     formance. To combine the ensemble’s outputs, AdaBoost weights
+diversity to understand why averaging is the best. Finally, we intro-   each model based on its performance, computing a weighted aver-
+duce an open-source tool AmigoLUT2 , a hardware-friendly ensem-         age of each model’s outputs to produce the final output.
+ble learning framework for LogicNets, PolyLUTs, and NeuraLUTs              Bagging and AdaBoost were first studied on decision trees, which
+that minimizes ensemble resource overhead when implementing             are relatively weak, increasing accuracy remarkably [6, 14]. Prior
+ensembles on FPGAs.                                                     work [35] has attributed this increase in accuracy to the combina-
+    Our primary contributions are: (1) evaluating various ensemble      tion of weak models along with their unique methods of promoting
+learning methods on LUT-based NNs such as LogicNets, PolyLUT,           diversity in training. Based on this observation, we hypothesize that
+                                                                        sparse, quantized LUT-based NNs should ensemble together well be-
+1“Amigo” means “friend” in Spanish.                                     cause they are weaker than their dense, full-precision counterparts.
+2 https://github.com/KastnerRG/amigolut                                 Few works [13, 25] have evaluated ensembling NNs that are both
+AmigoLUT                                                                                    FPGA ’25, February 27–March 1, 2025, Monterey, CA, USA
+
+
+sparse and quantized. We evaluate our hypothesis on averaging,         (3) AdaBoost. We seek to answer: (1) which ensembling method
+bagging, and AdaBoost in Sec. 3.                                       performs the best, and (2) why does one ensembling method out-
+                                                                       perform another?
+2.2    LUT-based NNs
+Many kinds of LUT-based NNs have been introduced in the litera-        3.1    Ensembling results
+ture.
+                                                                       To determine which of our three ensembling methods is the best,
+   LUTNet [30] uses LUTs as the fundamental inference operator to
+                                                                       we evaluate LogicNets models on three datasets: MNIST [34], high-
+implement NNs on FPGAs. LUTNet seeks to improve binary NNs’
+                                                                       granularity endcap calorimeter (HGCal) compression [12], and jet
+reliance on XNOR operations by replacing them with more expres-
+                                                                       substructure classification (JSC) [12].
+sive, learnable 𝐾-LUT Boolean operations. While LUTNet improves
+                                                                          MNIST is a well-known dataset tasked with classifying hand-
+NN resource efficiency on FPGAs, the number of parameters in
+                                                                       written digits. The HGCal and JSC datasets are latency-critical tasks
+LUTNet scales exponentially with respect to the number of LUT
+                                                                       that come from the LHC’s Compact Muon Solenoid experiment [8].
+inputs, making it difficult to improve accuracy by increasing model
+                                                                       At the LHC, physicists run particle collision experiments that gener-
+size through parameter count.
+                                                                       ate data rates of ∼40 TB/s. To reduce data rates, the physicists plan
+   Weightless NNs (WNNs) are another class of LUT-based NNs [2,
+                                                                       to deploy tens of thousands NN encoders in the LHC to compress
+19, 26, 27]. WNNs consist of neurons, but they do not use weights
+                                                                       particle collision data from the HGCal [9] sensor instrument into
+to determine how they respond (i.e., they are weightless). WNN
+                                                                       a smaller format. This encoded data is then passed to a decoder
+neurons are made up of logical LUTs that represent Boolean func-
+                                                                       off-sensor for further processing in the trigger system. We evaluate
+tions. WNNs suffer from exponential scaling with respect to the
+                                                                       HGCal model performance using Earth mover’s distance (EMD),
+number of LUT inputs as well as difficulty in generalizing to unseen
+                                                                       a distance measure between two probability distributions [23]. In
+input data, as they primarily memorize patterns [26]. Recent work,
+                                                                       our case, the EMD measures the distance between the encoder’s in-
+such as differentiable WNNs (DWNs) [5] improve WNN generaliza-
+                                                                       put energy readings and the decoder’s outputs, respectively. Lower
+tion by making them differentiable so that they learn connections
+                                                                       EMD is better, and an EMD of 0 indicates the autoencoder is lossless.
+between LUTs rather than using fixed random setups.
+                                                                       The trigger system, to which the decoder outputs data, performs
+   Ensembling WNNs has been done before [13, 25]. ULEEN [25]
+                                                                       many tasks, one of which is JSC. JSC involves classifying particle
+ensembles WNNs by training many and selecting a few of the best
+                                                                       collision data into five types of jets, which informs physicists about
+performing models to train together, summing their outputs in the
+                                                                       potentially new physics. Of note, the HGCal encoder hardware
+end to make decisions. Filho et al. [13] evaluate bagging and boost-
+                                                                       must accept new input data at 40 MHz and complete inference in
+ing on their WNNs; however, they show minimal accuracy gains,
+                                                                       25 ns. For each dataset, we ensemble NNs of different sizes.
+quickly hitting diminishing returns as ensemble size increases.
+                                                                          From our experiments, we find that averaging works the best.
+   LogicNets [29] and NullaNet [20, 21] fully encapsulate a neu-
+                                                                       As seen in Fig. 1, we see that for the small (JSC-S), medium (JSC-
+ron’s operation within a logical LUT. Given a trained quantized
+                                                                       M), and large (JSC-L) models, averaging increases accuracy the
+NN, LogicNets feed all possible quantized inputs to a neuron and
+                                                                       most. For instance, averaging JSC-S increases accuracy by 4.1%,
+captures the quantized outputs it computes, while NullaNet does so
+                                                                       whereas bagging and AdaBoost increase accuracy by at most 1.8%
+in a lossy manner. These inputs and outputs are then enumerated
+                                                                       and 0.4%, respectively. Similarly for MNIST, the extra small model
+in a logical LUT and then implemented as physical LUTs by a logic
+                                                                       (MNIST_XS) increases in accuracy by 4.4% at ensemble size 16,
+synthesis tool.
+                                                                       whereas bagging and AdaBoost increase accuracy by 3.6% and 3.1%,
+   PolyLUT [3] and NeuraLUT [4] are successors of LogicNets.
+                                                                       respectively (Fig. 2). For HGCal, averaging the encoders together
+Each method improves the accuracy of LogicNets by attempting to
+                                                                       lowers EMD significantly, where lower is better. Our goal is to
+capture more complex functions within the logical LUT. PolyLUT
+                                                                       hit ∼1.1 EMD, which is a dense, float32 NN’s performance. As
+learns a NN that is a piece-wise polynomial function whereas Neura-
+                                                                       seen in Fig. 3, 32 small models (HGCal_S) decreases EMD by 28%,
+LUT encapsulates an arbitrary NN within a logical LUT. PolyLUT-
+                                                                       whereas bagging and AdaBoost decrease EMD by 5% and 9%, re-
+Add [16] sums smaller PolyLUT logical LUTs together to build
+                                                                       spectively. For the large HGCal model (HGCal_L), averaging 16
+larger, more complex LUTs. However, similar to LogicNets, all three
+                                                                       models decreases EMD the most, but the trend is nonlinear. This is
+methods still scale exponentially with respect to LUT inputs. We
+                                                                       likely due to the difficulty involved with encoding and decoding
+evaluate AmigoLUT on LogicNets, PolyLUT, and NeuraLUT, creat-
+                                                                       HGCal data, which has a larger margin of error than classifying
+ing ensembles with them as base models. Although each base model
+                                                                       data into a few discrete classes. In particular, when performing a NN
+still suffers from exponential scaling with respect to LUT inputs,
+                                                                       architecture random search of ∼500 LogicNets to find a low-EMD
+AmigoLUT alleviates this by relying on weaker models that have
+                                                                       NN, we found that any NN larger than HGCal_L led to worse EMD.
+smaller LUT fan-in. As a result, AmigoLUT scales performance
+                                                                       Only by ensembling these models together can we significantly
+linearly with respect to the number of models.
+                                                                       lower EMD to get close to our goal of 1.1 EMD.
+                                                                          We also observe that smaller models benefit from ensembling
+3     Ensembling LUT-based NNs                                         the most, increasing in performance significantly. In Fig. 2, we see
+The first step in ensembling LUT-based NNs is determining which        that averaging MNIST_XS improves accuracy by 4.9%, whereas the
+ensembling method increases accuracy the most. We study three          large model (MNIST_L) only increases accuracy by 0.2%. Notably,
+fundamental ensembling methods: (1) averaging, (2), bagging, and       bagging performs the best, but only outperforms averaging by
+FPGA ’25, February 27–March 1, 2025, Monterey, CA, USA                                                                                                      Olivia Weng et al.
+
+
+
+                                                           JSC-S                                    JSC-M                              JSC-L
+                                        75
+                                        74
+                         Accuracy (%)
+                                        73                                                                                                 Averaging
+                                        72                                                                                                 Bagging
+                                                                                                                                           AdaBoost
+                                        71                                                                                                 LogicNet JSC-S
+                                                                                                                                           LogicNet JSC-M
+                                        70                                                                                                 LogicNet JSC-L
+                                             0        10        20          30        0        10       20       30     0         10       20        30
+                                                      Ensemble Size                            Ensemble Size                     Ensemble Size
+
+Figure 1: JSC Ensembling Comparison. Averaging is the best ensembling method for the JSC task, whereas bagging quickly hits
+diminishing returns and AdaBoost decreases performance overall.
+
+
+                               MNIST_XS                                   MNIST_L                     all three models. As previously stated in Sec. 1 and Sec. 2, ensem-
+               99                                                                                     bling performs well because it promotes diversity, especially among
+               98                                                                                     weaker models, so that they can make a better decision collec-
+Accuracy (%)
+
+
+
+
+               97                                                                                     tively [35]. But, as we have seen, sometimes this is not the case. To
+               96                                                          Averaging                  that end, we analyze ensemble performance via a diversity analysis.
+               95                                                          Bagging                       Diversity analyses have been performed in the machine learning
+                                                                           AdaBoost                   community to better understand ensembling performance, primar-
+               94                                                          LogicNet MNIST_XS
+                                                                           LogicNet MNIST_L           ily on classification tasks [17, 28]. Previously, researchers have
+               93
+                                                                                                      quantified diversity by measuring disagreement among ensemble
+                     0    10                 20       30    0        10          20       30          members as a proxy for diversity. In particular, recent work [28]
+                         Ensemble Size                               Ensemble Size
+                                                                                                      argues that balancing disagreement with model error is important
+Figure 2: MNIST Ensembling Comparison. The extra small                                                for good ensemble performance. We conduct a similar diversity
+model MNIST_XS ensembles better than MNIST_L because                                                  analysis on our classification tasks, namely JSC and MNIST, to bet-
+as ensemble size increases it increases in accuracy more.                                             ter understand their ensemble performance. Our diversity analysis
+                                                                                                      can be used to analyze ensemble performance for not only other
+                                  HGCal_S                                 HGCal_L                     LUT-based NNs but any NN.
+                                                                            Averaging                    We introduce a new way of visualizing the diversity of ensemble
+               1.8                                                          Bagging
+                                                                            AdaBoost                  member prediction, as seen in Fig. 4, Fig. 5, and Fig. 6, by showing
+               1.6                                                          LogicNet HGCal_S          ensemble member voting across individual samples (using 𝑛 = 50).
+EMD
+
+
+
+
+                                                                            LogicNet HGCal_L          Our diversity visualizations reveal the extent to which the members
+               1.4                                                                                    of an ensemble agree with each other. We show diversity plots for
+                                                                                                      the different ensembling methods on the MNIST and JSC tasks in
+               1.2                                                                                    Fig. 4 and Fig. 5, respectively. For the MNIST task, we show the
+                     0     10                    20   30    0        10          20       30          diversity plots for MNIST_XS and ensemble size 16. For the JSC
+                          Ensemble Size                              Ensemble Size                    task, we show the diversity plots for JSC_S and ensemble size 32.
+                                                                                                      Note, the x-axis corresponds to the different classes, and the y-axis
+Figure 3: HGCal Ensembling Comparison. The small model                                                corresponds to an input sample we pass through the ensemble
+HGCal_S responds to averaging the best, decreasing EMD                                                members individually. Each line represents a sample, and a peak
+(lower is better) by 28% whereas HGCal_L responds nonlin-                                             in class 𝑖 means an individual ensemble member predicted class 𝑖.
+early, decreasing EMD by only 17%.                                                                    Higher peaks mean that more ensemble members voted for that
+                                                                                                      class. The samples are ordered by target class, such that the first 𝑘
+0.14%, with all ensembling methods quickly hitting diminishing                                        samples correspond to the first target (𝑦 = 0), the second 𝑘 samples
+returns after two models. Similarly, in Fig. 3, ensembling HGCal_S                                    correspond to the second target (𝑦 = 1), and so on. The lines are
+improves EMD by 28% whereas the large model (HGCal_L) only                                            grouped by color based on the class the data sample belongs to.
+improves by 17%.                                                                                         Thus, for an ensemble with no diversity and zero error, we should
+                                                                                                      only see peaks along the diagonal. For the MNIST task where we
+3.2                  Analyzing ensemble performance                                                   have ten classes, we use 𝑘 = 5 samples per class. For the JSC task
+We find averaging to perform the best, but we also want to un-                                        where we have five classes, we use 𝑘 = 10 samples per class. This
+derstand why it does well whereas bagging and AdaBoost under-                                         gives a total of 50 samples per plot. While we observe much lower
+perform. For instance, for JSC, AdaBoost decreases accuracy for                                       diversity for the MNIST task compared to the JSC task, we find
+AmigoLUT                                                                                                                                        FPGA ’25, February 27–March 1, 2025, Monterey, CA, USA
+
+
+                averaging                                       bagging                                    AdaBoost                            Disagreement (↑)         Error (↓)     DER (↑)
+                                                                                                                                 Averaging            0.460               0.302        1.522
+                                                                                                                                 Bagging              0.096               0.078        1.232
+                                                                                                                                 AdaBoost             0.099               0.082        1.208
+       sample
+ data sample
+
+
+
+
+                                                data sample
+
+
+
+
+                                                                                            data sample
+                                                                                                                            Table 1: Diversity metrics for the MNIST task. Bagging and
+random
+
+
+
+
+                                                                                                                            AdaBoost both have low disagreement and error. Their en-
+                                                                                                                            semble members agree with each other a lot, implying less
+                                                                                                                            benefit from ensembling as compared with Averaging.
+                predicted class                               predicted class                             predicted class
+
+
+
+Figure 4: Diversity plots for MNIST_XS. Averaging exhibits
+the most diversity, as seen in the small peaks off the diagonal                                                                                Disagreement (↑)         Error (↓)     DER (↑)
+(which are the incorrect class predictions), meaning there is
+some disagreement among the ensemble members. Diversity                                                                          Averaging            0.704               0.620        1.137
+has been shown to improve ensembling, confirming averag-                                                                         Bagging              0.316               0.374        0.844
+ing’s superior performance.                                                                                                      AdaBoost             0.752               0.693        1.085
+                                                                                                                            Table 2: Diversity metrics for the JSC task. Averaging balances
+                averaging                                       bagging                                    AdaBoost
+                                                                                                                            disagreement and error the best, achieving high DER.
+
+
+                                                                                                                               To further verify our qualitative observations, we quantify model
+                                                                                                                            disagreement and compute the disagreement error ratio (DER) [28].
+       sample
+ data sample
+
+
+
+
+                                                data sample
+
+
+
+
+                                                                                            data sample
+
+
+
+
+                                                                                                                            DER is defined as
+                                                                                                                                                 E𝑚𝑖 ,𝑚 𝑗 ∼𝜌 [Disagreement(𝑚𝑖 , 𝑚 𝑗 )]
+random
+
+
+
+
+                                                                                                                                        DER =                                                (1)
+                                                                                                                                                           E𝑚𝑖 ∼𝜌 [Error(𝑚𝑖 )]
+                                                                                                                            provided that E𝑚𝑖 ∼𝜌 [Error(𝑚𝑖 )] ≠ 0, and where 𝜌 is the distribu-
+                predicted class                               predicted class                             predicted class
+                                                                                                                            tion of members 𝑚𝑖 in the ensemble, Disagreement(𝑚𝑖 , 𝑚 𝑗 ) is the
+                                                                                                                            prediction disagreement between the two ensemble members 𝑚𝑖
+Figure 5: Diversity plots for JSC_S. While AdaBoost is very
+                                                                                                                            and 𝑚 𝑗 , and Error(𝑚𝑖 ) is the prediction error for ensemble member
+diverse, the high peak density off the diagonal shows that
+                                                                                                                            𝑚𝑖 . For a given data distribution D, the disagreement between any
+many ensemble members classify incorrectly. Averaging best
+                                                                                                                            two ensemble members is defined as
+balances diversity with correctness.
+                                                                                                                                   Disagreement(𝑚𝑖 , 𝑚 𝑗 ) = E𝑥∼D [1(𝑚𝑖 (𝑥) ≠ 𝑚 𝑗 (𝑥)]             (2)
+                                         MNIST_XS                                     MNIST_L                               where 1(𝑚𝑖 (𝑥) ≠ 𝑚 𝑗 (𝑥)) is 1 if 𝑚𝑖 (𝑥) ≠ 𝑚 𝑗 (𝑥) else it is 0. The
+                                                                                                                            prediction error for a single ensemble member is defined as
+                                                                                                                                           Error(𝑚𝑖 ) = E𝑥,𝑦∼D [1(𝑚𝑖 (𝑥) ≠ 𝑦)]                     (3)
+                               sample
+
+
+
+
+                                                                                                                            where 1(𝑚𝑖 (𝑥) ≠ 𝑦) is 1 if 𝑚𝑖 (𝑥) ≠ 𝑦 else it is 0. Importantly, DER
+                         data sample
+
+
+
+
+                                                                      data sample
+
+
+
+
+                                                                                                                            provides a measure of diversity that balances model disagreement
+                        random
+
+
+
+
+                                                                                                                            with prediction error, and a higher DER suggests that ensembling
+                                                                                                                            should improve performance [28].
+                                                                                                                               We report these metrics (based on 𝑛 = 680 samples) for the
+                                        predicted class                             predicted class
+                                                                                                                            MNIST and JSC tasks in Tab. 1 and Tab. 2, respectively. For the
+Figure 6: Diversity plots for averaging MNIST_XS and                                                                        MNIST task, we report the metrics for MNIST_XS and ensemble
+MNIST_L. MNIST_XS exhibits more diverse predictions than                                                                    size 16. For the JSC task, we report the metrics for JSC_S and en-
+MNIST_L, suggesting small, weaker models ensemble better.                                                                   semble size 32. Notably, averaging had the highest DER across both
+                                                                                                                            tasks. While bagging has the lowest prediction error, it also had the
+                                                                                                                            lowest disagreement, implying low diversity. For the JSC task, while
+that the averaging method is consistently more diverse compared                                                             AdaBoost had a slightly higher level of disagreement compared to
+to the other ensembling methods, as seen in the small peaks off                                                             averaging, it also made more errors. Together these metrics reveal
+the diagonal. Another interesting observation is that for the JSC                                                           differences in the diversity of ensemble members that are related to
+task, while AdaBoost appears to be more diverse than bagging,                                                               model performance. We find that averaging balances disagreement
+there appears to be more density off the diagonal, suggesting more                                                          and error the best, leading to superior ensembling performance.
+incorrect predictions. Moreover, in Fig. 6, we observe more diversity
+in averaging MNIST_XS than in MNIST_L. This corresponds to                                                                  4   Quantization Architecture Tradeoffs
+the large increases in accuracy for MNIST_XS compared with the                                                              As seen in the previous section, averaging works the best among
+diminishing returns of MNIST_L we observe in Fig. 2.                                                                        the ensembling methods we study. Next, we want to implement
+FPGA ’25, February 27–March 1, 2025, Monterey, CA, USA                                                                          Olivia Weng et al.
+
+
+
+
+                                                                           +                                                      +
+
+
+
+
+                                                                                                                     ...
+                                                                                                        ...
+                                                                                                        ...
+                    ...
+     ...
+     ...
+
+
+
+
+                                                                           +                                                      +
+
+
+                                                                 ...
+                                                                           +                                                      +
+
+
+
+
+Figure 7: Mapping ensembles to FPGAs requires careful consideration of how to handle the different quantization schemes
+exhibited by each ensemble member 𝑀𝑖 ’s inputs and outputs (a.k.a. I/O). With unique I/O quantizers (left), we must implement
+both input and output quantizers per 𝑀𝑖 . This becomes expensive when quantizing from say JSC’s 16-bit input data to the
+2-bit precision each 𝑀𝑖 expects. To combine outputs of different quantization schemes, we also need to perform a multiply-
+accumulate (MAC) to scale the outputs based on their learned scaling factor so that they can be combined. Ideally, we would
+share I/O quantizers (middle), however this decreases ensemble performance, especially for difficult tasks. AmigoLUT (right)
+balances accuracy and resources by first quantizing the input data to low precision (i.e., 6 bits) with a single shared quantizer
+(green) before sending the data to each 𝑀𝑖 to be uniquely quantized. Each 𝑀𝑖 ’s input neuron can be quantized with only two
+LUT6 to the lower 2-bit precision it expects. At the output, AmigoLUT implements an extra NN layer that quantizes each 𝑀𝑖 ’s
+output to the same quantization scheme so that they can be summed together efficiently.
+
+
+this ensemble on an FPGA; however, this presents many challenges          As a result, in hardware, we would have to implement a unique input
+in minimizing resource overhead while preserving ensemble per-            quantizer per model in the ensemble. This is resource-intensive. For
+formance.                                                                 instance, the HGCal data is quantized to 8 bits and each LogicNet
+   If we were to directly map the averaging ensembles in the last         model expects say 4-bit inputs, so we would have to implement 𝑁
+section to an FPGA, we would need to map an ensemble that looks           8 → 4 bit input quantizers, which costs 𝑁 × as many resources com-
+like the design on the left in Fig. 7. As previously stated in Sec. 1     pared with mapping a single LogicNet to an FPGA. Moreover, since
+and Sec. 2, LogicNets are heavily quantized to minimize LUT utiliza-      each model’s output also exhibits a different quantization scheme,
+tion. LogicNets are quantized using Brevitas [22], which quantizes        we would need to scale each model’s output by the floating point
+values to a given precision, say 6-bit integers. However, to improve      scaling factor Brevitas learns. This requires multiplication using
+quantized NN performance, Brevitas learns a floating point scaling        either DSPs or LUTs, if we can manage to also quantize the floating
+factor. The Brevitas quantizer works by mapping activations to            point scaling factors to integers. As seen in Fig. 7 (left), combining
+a limited set of discrete integer levels based on the specified bit-      all ensemble outputs requires implementing multiply-accumulate
+width (e.g., 2 bits). However, the output of the quantizer remains        (MAC) operations, costing extra resources.
+in floating-point format because these integer levels are scaled             Ideally, we would want to implement the ensemble such that all
+by a learned floating-point scale factor and shifted by a learned         models share a single input quantizer and quantize the outputs us-
+zero-point (bias). This becomes an issue when we want to combine          ing the same scaling factor, as seen in Fig. 7 (middle). By quantizing
+ensemble outputs efficiently. When we naively train an ensemble of        the outputs using the same scaling factor, we would only need to
+LogicNets, Brevitas will learn different floating point scaling factors   sum the ensemble member’s outputs to get the final result. This
+for each ensemble member’s input and output quantizers—even               would drastically reduce the resource overhead needed to quantize
+though the inputs and outputs are quantized to the same bitwidth.         the inputs and combine the outputs. However, quantizing all of the
+AmigoLUT                                                                                                             FPGA ’25, February 27–March 1, 2025, Monterey, CA, USA
+
+
+
+                                     MNIST_XS                                             JSC                                          HGCal
+                           98                                               75                                                             HGCal_S unique
+                                                                                                                     1.8                           shared
+                                                                            74                                                             AmigoLUT
+                           97
+            Accuracy (%)
+
+
+
+
+                                                             Accuracy (%)
+                                                                            73                                       1.6
+                                                                                                JSC_S unique
+
+
+
+
+                                                                                                               EMD
+                           96                                               72                        shared
+                                                                            71                  AmigoLUT             1.4
+                           95        Unique I/O quantizers                                      JSC_L unique
+                                     Shared I/O quantizers                  70                        shared
+                                     AmigoLUT                                                   AmigoLUT             1.2
+                                                                            69
+                                10         20         30                         0   10         20      30                 0      10        20         30
+                                Ensemble Size                                        Ensemble Size                                Ensemble Size
+Figure 8: Unique quantizers vs. naively shared quantizers vs. AmigoLUT case study on LogicNets. The three graphs show the
+accuracy or EMD (y-axis) vs. the ensemble size (x-axis) for three different tasks (MNIST, JSC, and HGCal). Each graph compares
+the different input and output quantization methods as described in Fig. 7. The JSC application shows two base model—small
+(S) and large (L). Lower EMD results (HGCal) indicate better model performance.
+
+
+inputs and outputs in a similar manner leads to poor performance,                          members until it typically plateaus. Note that a higher accuracy
+even undercutting the benefits of ensembling. In Fig. 8, we compare                        percentage is better in the MNIST and JSC graphs, but in HGCal, a
+the performance of using a unique input/output (I/O) quantizer per                         lower EMD is better.
+ensemble member versus an I/O quantizer shared between all en-                                The graphs show three different methods of quantization: unique
+semble members. While for MNIST sharing I/O quantizers does not                            I/O quantizers, shared I/O quantizers, and the hybrid quantization
+reduce accuracy by much (<1%), performance reduces drastically                             scheme that we use in AmigoLUT (see Fig. 7). The general trend
+for JSC and HGCal tasks. This is likely because MNIST is an easier                         is that the unique I/O quantizer gives the best results, which is
+task than JSC and HGCal. When ensembling eight JSC_S models,                               unsurprising given that it is unconstrained; each input and output
+using unique quantizers improves accuracy by 2.1%, while using                             can be uniquely quantized, providing the most flexibility.
+shared I/O quantizers only improves accuracy by 0.8%, reducing                                In general, AmigoLUT’s quantization scheme sits between the
+the benefit of ensembling. Similarly, for HGCal, sharing I/O quan-                         unique I/O quantization scheme and the shared I/O quantization
+tizers reduces HGCal_S’s EMD by 35% to 1.792, which is worse                               scheme. In MNIST, AmigoLUT and shared quantization are very
+than its single model EMD of 1.589, resulting in no benefit from                           similar. Both provided less than a 1% accuracy drop from the unique
+ensembling. As a result, we need a way to maintain ensemble per-                           I/O quantization. The JSC results show two models: small (S) and
+formance when mapping ensembles to FPGAs without significantly                             large (L). The larger models perform better than the small models
+increasing resource overhead.                                                              across all ensemble sizes. Ensembling the small model achieves
+                                                                                           the accuracy of the baseline large model (ensemble size 1). Amigo-
+5     AmigoLUT                                                                             LUT ensembling has very similar accuracy compared to unique
+                                                                                           I/O quantization. The shared I/O quantization method performs
+To solve the challenges presented in the previous section, we intro-
+                                                                                           poorly for JSC. In general, AmigoLUT reduces ensemble perfor-
+duce AmigoLUT, a method for creating ensembles of LUT-based
+                                                                                           mance by <1% compared with unique I/O quantizers for MNIST
+NNs that map to FPGAs efficiently. The idea behind AmigoLUT is to
+                                                                                           and JSC. HGCal results show a similar trend. The EMD is lower
+balance the performance gains from unique I/O quantizers with the
+                                                                                           (better) for the unique and AmigoLUT quantization schemes, with
+resource efficiency of shared I/O quantizers. AmigoLUT quantizes
+                                                                                           the shared scheme being noticeably worse. The AmigoLUT quan-
+the input data to low precision (i.e., 6 bits) with a single shared
+                                                                                           tization has the best results of all three quantization schemes for
+quantizer before sending the data to each ensemble member. Then,
+                                                                                           some ensemble sizes. For example, when ensembling two models
+each ensemble member’s input neuron can be quantized uniquely
+                                                                                           together, AmigoLUT improves EMD by 9% compared with unique
+with a single LUT6 per bit to achieve the lower precision it expects.
+                                                                                           I/O quantizers. In summary, AmigoLUT significantly improves en-
+At the output, AmigoLUT implements an extra NN layer that quan-
+                                                                                           semble performance compared to the naive approach of shared I/O
+tizes each ensemble member’s outputs to the same precision so that
+                                                                                           quantizers.
+they can be summed together efficiently on an FPGA. Fig. 7 (right)
+                                                                                              Similar to Sec. 3.2, we visualize ensemble member prediction di-
+describes our design.
+                                                                                           versity by showing ensemble member voting across individual sam-
+                                                                                           ples (using 𝑛 = 50). We compare the diversity of averaging models
+5.1    Training results                                                                    with unique I/O quantizers to models ensembled with AmigoLUT
+Fig. 8 shows the accuracy improvements that AmigoLUT achieves                              on the MNIST and JSC tasks in Fig. 10 and Fig. 11, respectively.
+with ensembling. We consider three tasks: MNIST, JSC, and HGCal;                           We observe similar diversity patterns, suggesting that the train-
+each graph corresponds to one task. We only consider LogicNets                             ing with AmigoLUT preserves ensemble diversity in addition to
+here and use averaging as it gives the best results. As before, we see                     performance.
+that the accuracy generally increases as we add additional ensemble
+FPGA ’25, February 27–March 1, 2025, Monterey, CA, USA                                                                                                                                                                Olivia Weng et al.
+
+
+                                                       MNIST                                                                JSC                                                                     HGCal
+                                                                                                                                                                 1.6
+                  96                                                                                    74                                                                                                           LogicNet-S
+                                                                                                                                                                 1.5                                                 PolyLUT
+   Accuracy (%)
+
+
+
+
+                                                                                         Accuracy (%)
+                  94                                                                                    72
+                                                                                                                                                                 1.4
+
+
+
+
+                                                                                                                                                           EMD
+                                                                                                        70
+                  92                                                                                               LogicNet-S               PolyLUT-XS           1.3
+                                                                             LogicNet                   68         LogicNet-M               NeuraLUT-XS
+                                                                             PolyLUT                               LogicNet-L               NeuraLUT-S
+                  90                                                         NeuraLUT                   66         PolyLUT-XXS                                   1.2
+                       1               2               4                             8                       1 2   4        8                         16                 1 2          4              8                               16
+                                                 Ensemble Size                                                         Ensemble Size                                                         Ensemble Size
+Figure 9: AmigoLUT can ensemble different LUT-based NNs (LogicNet, PolyLUT, and NeuraLUT) with different sizes (XXS, XS,
+S, M, L) to increase their accuracy. The accuracy improvements depend on the difficulty of learning the underlying task (MNIST,
+JSC, HGCal). In general, ensembling has greater relative improvement with smaller models compared to larger models.
+
+                                                                                                                                                                       Neurons                  Input       Input    Layer           Layer
+                          Unique I/O Quantizers                                 AmigoLUT
+                                                                                                                                  Dataset    Model                     per layer                bit width   fan-in   bit width       fan-in
+                                                                                                                                             AmigoLUT-LogicNet-S       64, 32, 32, 32, 5        2           3        2, 2, 2, 2, 2   3, 3, 3, 3, 3
+                                                                                                                                             AmigoLUT-NeuraLUT-XS
+                                                                                                                                                                       64, 5                    2           3        2, 2            3, 3
+                                                                                                                                             (width = 16)
+                                                                                                                                             AmigoLUT-NeuraLUT-S
+                                                                                                                                                                       64, 5                    4           3        2, 2            3, 3
+                                                                                                                                  JSC        (width = 16)
+                              sample
+                        data sample
+
+
+
+
+                                                               data sample
+
+
+
+
+                                                                                                                                             AmigoLUT-PolyLUT-XXS
+                                                                                                                                                                       64, 5                    2           3        2, 2            3, 3
+                                                                                                                                             (degree = 3)
+                                                                                                                                             AmigoLUT-PolyLUT-XS
+                       random
+
+
+
+
+                                                                                                                                                                       64, 5                    2           3        2, 2            3, 3
+                                                                                                                                             (degree = 3)
+                                                                                                                                             AmigoLUT-LogicNet-XS      1024, 1024, 128, 10      1           8        1, 1, 1, 4      8, 8, 8, 8
+                                                                                                                                             AmigoLUT-NeuraLUT
+                                                                                                                                                                       600, 300, 300, 10        2           4        2, 2, 2, 2      4, 4, 4, 4
+                                                                                                                                  MNIST      (width = 16)
+                                                                                                                                             AmigoLUT-PolyLUT
+                                           predicted class                    predicted class
+                                                                                                                                                                       600, 300, 300, 10        2           4        2, 2, 2, 2      4, 4, 4, 4
+                                                                                                                                             (degree = 3)
+                                                                                                                                             AmigoLUT-LogicNet-S       128, 256, 128, 128, 16   4           2        2, 2, 2, 6, 6   6, 5, 4, 2, 6
+                                                                                                                                  HGCal      AmigoLUT-PolyLUT
+Figure 10: Diversity plots for MNIST with unique I/O quan-                                                                                   (degree = 2)
+                                                                                                                                                                       512, 512, 64, 16         6           2        3, 3, 4, 5      4, 5, 3, 3
+
+tizers versus AmigoLUT.                                                                                                          Table 3: Base model architecture used for AmigoLUT en-
+                                                                                                                                 sembling, (i.e., the parameters of each ensemble member).
+                                                                                                                                 “Width” and “degree” are NeuraLUT and PolyLUT parame-
+                          Unique I/O Quantizers                                 AmigoLUT
+                                                                                                                                 ters, respectively.
+
+
+                                                                                                                                    The general trend is that ensembling increases the accuracy
+                                                                                                                                 regardless of the underlying NN model. However, the rate of im-
+                              sample
+                        data sample
+
+
+
+
+                                                               data sample
+
+
+
+
+                                                                                                                                 provement from ensembling depends upon the task being learned
+                       random
+
+
+
+
+                                                                                                                                 by the NN and the base ensemble model size (S, M, L, etc.). Ensem-
+                                                                                                                                 bling generally sees its greatest relative gains with smaller ensemble
+                                                                                                                                 members. For example, MNIST sees a several percentage point in-
+                                           predicted class                    predicted class                                    crease when going from one ensemble member (baseline) to two
+                                                                                                                                 ensembles in Fig. 9, which is true across all of the different types of
+Figure 11: Diversity plots for JSC with unique I/O quantizers                                                                    models (LogicNet, PolyLUT, NeuraLUT). Increasing the ensemble
+versus AmigoLUT.                                                                                                                 size from two to four members increases the accuracy further but
+                                                                                                                                 not as dramatically. The returns of increasing the ensemble size
+                                                                                                                                 generally continue to diminish with more ensemble members.
+5.2               Hardware results                                                                                                  The JSC task considers more than one model for LogicNet, Poly-
+We study the effect of ensembling different types of models in terms                                                             LUT, and NeuraLUT; denoted by the appended relative sizes (XXS,
+of their neuron structure (LogicNet, PolyLUT, NeuraLUT) and size                                                                 XS, S, M, L) from smallest to largest w.r.t. the number of LUTs.
+(number of neurons/LUTs). Fig. 9 presents accuracy results across                                                                Consider LogicNet models with ensemble size 1. LogicNet-S has
+three tasks (MNIST, JSC, and HGCal) with different NN model                                                                      the lowest accuracy, LogicNet-M is approximately 2% more accu-
+architectures.                                                                                                                   rate, and LogicNet-L is the most accurate. As we ensemble each of
+   Tab. 3 shows the base model architecture parameters considered                                                                these models, they all get more accurate at relatively the same rate,
+throughout the experiments. These models were selected by per-                                                                   with the rate of change in accuracy being higher at lower ensemble
+forming a model architecture search to find high-quality models                                                                  members and relatively unchanged at ensemble sizes 8 and 16. The
+that provided tradeoffs between model complexity/size and accu-                                                                  PolyLUT-XXS and PolyLUT-XS models follow a similar trend.
+racy. The base models are replicated for each ensemble member;                                                                      The HGCal task is likely the most challenging of the three tasks.
+the structure of the models of an ensemble are identical though                                                                  First, as an autoencoder, the output result is much more continuous
+their weights will differ.                                                                                                       than the rather small, discrete number of output results for MNIST
+AmigoLUT                                                                                      FPGA ’25, February 27–March 1, 2025, Monterey, CA, USA
+
+
+
+
+Figure 12: Jet Substructure Pareto Front. The results compare            Figure 13: MNIST Pareto Front comparing accuracy, LUTs,
+accuracy, LUTs, and latency. The solid lines are the Amigo-              and latency. Solid lines are different ensemble sizes (noted
+LUT models with labels indicating the number of ensemble                 by the labels) generated from the same base model. The re-
+members. The dotted lines are the standalone versions of the             maining point is a standalone NeuraLUT.
+LUT-based NNs we ensemble. AmigoLUT with NeuraLUT as
+its ensembling model gives small, accurate, and low latency
+results. The latency only increases slightly as ensemble size
+increases until we hit large ensembles (i.e., 64 models).
+
+
+and JSC, 10 and 5 classes, respectively. Regardless, we see that
+ensembling HGCal encoders yields better EMD. The EMD reduces
+as the ensemble members increase, meaning the error is lower; an
+EMD = 0 is the most accurate result.
+   Our next series of experiments focuses on comparing the best          Figure 14: HGCal Pareto Front comparing accuracy, LUTs,
+models across LUT-based NNs and model sizes. We compare our              and latency. The labels on the solid lines indicate the number
+AmigoLUT results for ensembling against the standalone models            of ensemble members. We only achieved better EMD through
+that we ensemble, showing how AmigoLUT improves the scalability          ensembling. We did not find a larger LogicNet model that
+of LogicNets and NeuraLUT. We also compare with the published            provided better EMD with a reasonable number of LUTs.
+related work. We synthesize and place-and-route our ensembles
+with Vivado 2020.2, targeting part xcvu9p-flgb2104-2-i, a Xilinx            Fig. 12 shows different models’ accuracy versus latency and LUTs.
+Virtex UltraScale+ FPGA. We compile the projects using Vivado’s          The models include our AmigoLUT ensembling results (solid lines)
+Flow_PerfOptimized_high setting and execute synthesis in                 and their standalone versions (dotted lines). The labels indicate
+Out-of-Context mode.                                                     the number of ensemble members. The different models in the
+   We note that prior work assumes that the inputs are quantized         standalone LUT-based NNs architectures are generated by changing
+and this quantization is done offline, (i.e., there is no quantization   the model architecture, (e.g., the number of layers, the number of
+hardware on the inputs). This is a reasonable assumption, but the        neurons per layer, the layer bit width, and the layer fan-in). Our
+reality is that this quantization must be performed somewhere. To        results show that selecting the best model architecture parameters
+make a fair comparison, we assume that the AmigoLUT inputs               is challenging; it requires extensive tuning and trial and error.
+are similarly quantized to 6 bits offline; however, we do add the           Fig. 12 shows that adding more ensemble members increases the
+hardware required to quantize those 6 bits into say unique 2 bit         accuracy, resulting in a linear increase in LUTs. We also see over
+inputs for each ensemble member (see Fig. 7).                            an order of magnitude drop in LUT utilization when comparing
+   Tab. 4 shows a selection of ensembling models developed in this       a standalone LogicNet versus AmigoLUT-LogicNet at 72% accu-
+work and results presented in previous works across the three tasks.     racy. Except for large ensembles (i.e., ensemble size 64), the latency
+The table provides precise numbers for all the relevant metrics (ac-     stays relatively the same as ensemble size increases. Note that the
+curacy, LUTs, FFs, latency, FMax, and area delay product) typically      latency for larger non-ensembled models increases substantially;
+discussed in related work. Note that the high FMax numbers are           thus, there is a clear benefit for increasing model size/accuracy us-
+a direct result from synthesizing in Out-of-Context mode. Most           ing AmigoLUT compared to the more traditional NN architecture
+FPGA devices do not provide a 1 GHz clock, so in a real system           search strategy done in previous work (modifying the layers, neu-
+we would be limited by the global clock network, which is around         rons per layer, etc.). This is seen in the drastic increase in latency
+∼800 MHz for the VU9P device we target. In Tab. 4, we see that           for the higher accuracy dotted line results.
+DWN and PolyLUT-Add provide superior performance for some                   The AmigoLUT architectures scale well regardless of the base-
+benchmarks compared with AmigoLUT; however, we demonstrate               line architecture model characteristics, though tuning the baseline
+AmigoLUT’s potential for improving these works’ state-of-the-art         architecture does affect the overall quality. A better baseline model
+performance in the following figures and discussion. In particular,      will generally ensemble better than a lower quality baseline model.
+we show how AmigoLUT significantly reduces LUT utilization for              Fig. 13 shows results for MNIST, which are relatively similar
+the models we ensemble, specifically LogicNet and NeuraLUT.              to JSC. Ensembling has a linear relationship between ensemble
+FPGA ’25, February 27–March 1, 2025, Monterey, CA, USA                                                                        Olivia Weng et al.
+
+
+                                                 Accuracy                                  Latency FMax Area × Delay
+ Dataset      Model                                           LUT       FF DSP BRAM
+                                                    /EMD                                       (ns) (MHz)       (LUT × ns)
+             AmigoLUT-LogicNet-XS (2 models)           94.7   9 711  9 047    0         0      12.3      569         119 445
+             AmigoLUT-NeuraLUT (4 models)              95.5  16 081 13 292    0         0       7.6      925         122 216
+             PolyLUT [3]                                 96  70 673  4 681    0         0        16      378       1 130 768
+    MNIST
+             NeuraLUT [4]                                96  54 798  3 757    0         0        12      431         657 576
+             PolyLUT-Add [16]                            96  14 810  2 609    0         0        10      625         148 100
+             DWN [5]                                   97.8   2 092 1 757     0         0       9.2      873         19 246
+             AmigoLUT-NeuraLUT-XS (4 models)           71.1     320    482    0         0       3.5    1 445           1 120
+             AmigoLUT-NeuraLUT-XS (16 models)          72.9   1 243  1 240    0         0       5.0    1 008           6 215
+             AmigoLUT-NeuraLUT-S (32 models)           74.4  42 742  4 717    0         0       9.6      520         410 323
+             LogicNet-L                                73.1  36 415  2 790    0         0         6      390         218 490
+             PolyLUT                                     72  12 436    773    0         0         5      646          62 180
+             PolyLUT                                     75 236 541  2 775    0         0        21      235       4 967 361
+     JSC
+             NeuraLUT                                    72   4 684    341    0         0         3      727          14 052
+             NeuraLUT                                    75  92 357  4 885    0         0        14      368       1 292 998
+             PolyLUT-Add                                 75  36 484  1 209    0         0        16      315         583 744
+             PolyLUT-Add                                 72     895  1 649    0         0         4      750           3 580
+             DWN                                       73.7     134   106     0         0       3.7    1 361            496
+             DWN                                       76.3   6 302  4 128    0         0      14.4      695          90 749
+             AmigoLUT-LogicNet-S (2 models)           1.386 26 400   4 049    0         0      15.6      512         411 840
+    HGCal AmigoLUT-LogicNet-S (16 models)            1.270 195 724 23 515     0         0      24.0      334       4 697 376
+             LogicNet-L                               1.407  32 529 2 340     0         0      12.2      323        396 854
+    Table 4: Comparing model resource utilization and performance metrics across the three datasets/tasks with prior work.
+
+members and LUTs. The latency increases as more ensemble mem-          averaging is effective, and provide tools to evaluate the general qual-
+bers are added, but generally, ensembling provides a good tradeoff     ity of ensembling LUT-based NNs and NNs in general. We describe
+between accuracy, LUTs, and latency.                                   architecture tradeoffs for efficiently implementing the ensembles,
+   The HGCal dataset was not considered in previous LUT-based          developing a quantization architecture that allows for effective
+NN publications. We feel this is a good benchmark for LUT-based        ensemble scaling to increase accuracy while minimizing resource
+NNs because it has become a canonical task in the FastML commu-        usage. We perform a comprehensive study on three tasks, showing
+nity. It has very high constraints on latency and throughput and       that AmigoLUT can effectively ensemble existing LUT-based NN
+thus is a task well-matched for LUT-based NNs. Furthermore, it has     models, demonstrating the potential that ensembling has to scale
+a more continuous output space as it is trying to compress data.       up state-of-the-art and future LUT-based NNs.
+   We generated the LogicNets results by performing a NN archi-
+tecture search that modified the number of layers, the number of
+neurons per layer, the input size, etc. We performed a design space
+exploration to find architectures that would train well and provide
+good tradeoffs between accuracy and size. We could not find a
+                                                                       Acknowledgments
+larger LogicNets architecture that provided better accuracy with a     The authors thank the anonymous referees and our shepherd Kia
+reasonable number of LUTs. We considered nearly 500 models in          Bazargan for their valuable comments and helpful suggestions.
+this search exploration, which highlights the challenges of scaling    Thank you to Abarajithan Gnaneswaran, Zhenghua Ma, and Andres
+up LUT-based NN architecture. As our results show in Fig. 14, we       Meza for helpful consultation. Thanks to Ryan Theisen for helpful
+used ensembling to generate larger models with better EMD.             discussions about how to visualize ensemble diversity. CG and JC
+                                                                       were supported by the U.S. Department of Energy (DOE), Office
+                                                                       of Science, Advanced Scientific Computing Research (ASCR) pro-
+                                                                       gram under Contract Number DE-AC02-05CH11231 to Lawrence
+6     Conclusion                                                       Berkeley National Laboratory and Award Number DE-SC0023328 to
+We address the challenges of implementing large, high-performance      Arizona State University (“Visualizing High-dimensional Functions
+NNs for tasks that require high throughput and low latency. Amigo-     in Scientific Machine Learning”). JD is supported by DOE ASCR un-
+LUT creates ensembles of smaller LUT-based NNs that map effi-          der the “Real-time Data Reduction Codesign at the Extreme Edge for
+ciently to FPGAs. AmigoLUT provides a straightforward methodol-        Science” Project (DE-FOA-0002501) and the National Science Foun-
+ogy to increase model accuracy while maintaining a linear scaling in   dation (NSF) under Cooperative Agreement OAC-2117997 (A3D3).
+LUTs, minimally increasing latency, and creating a high-frequency      This material is based upon work supported by the NSF Graduate
+design. We evaluate three ensemble methods (averaging, bagging,        Research Fellowship Program under Grant No. DGE-2038238. Any
+and AdaBoost) and show that averaging outperforms the other            opinions, findings, and conclusions or recommendations expressed
+methods. We analyze the ensemble’s performance using novel di-         in this material are those of the author(s) and do not necessarily
+versity plots and disagreement metrics, which help explain why         reflect the views of the NSF.
+AmigoLUT                                                                                                           FPGA ’25, February 27–March 1, 2025, Monterey, CA, USA
+
+
+References                                                                                    neural networks. In 2022 IEEE 33rd International conference on application-specific
+ [1] Josh Achiam, Steven Adler, Sandhini Agarwal, Lama Ahmad, Ilge Akkaya, Floren-            systems, architectures and processors (ASAP). IEEE, 19–26.
+     cia Leoni Aleman, Diogo Almeida, Janko Altenschmidt, Sam Altman, Shyamal            [20] Mahdi Nazemi, Arash Fayyazi, Amirhossein Esmaili, Atharva Khare, Soheil Nazar
+     Anadkat, et al. 2023. Gpt-4 technical report. arXiv preprint arXiv:2303.08774            Shahsavani, and Massoud Pedram. 2021. NullaNet Tiny: Ultra-low-latency DNN
+     (2023).                                                                                  inference through fixed-function combinational logic. In 2021 IEEE 29th Annual
+ [2] Igor Aleksander, WV Thomas, and PA Bowden. 1984. WISARD· a radical step                  International Symposium on Field-Programmable Custom Computing Machines
+     forward in image recognition. Sensor review 4, 3 (1984), 120–124.                        (FCCM). IEEE, 266–267.
+ [3] Marta Andronic and George A Constantinides. 2023. PolyLUT: Learning Piece-          [21] Mahdi Nazemi, Ghasem Pasandi, and Massoud Pedram. 2018. Nullanet: Training
+     wise Polynomials for Ultra-Low Latency FPGA LUT-based Inference. In 2023                 deep neural networks for reduced-memory-access inference. arXiv preprint
+     International Conference on Field Programmable Technology (ICFPT). IEEE, 60–68.          arXiv:1807.08716 (2018).
+ [4] Marta Andronic and George A Constantinides. 2024. NeuraLUT: Hiding Neural           [22] Alessandro Pappalardo. 2023. Xilinx/brevitas. https://doi.org/10.5281/zenodo.
+     Network Density in Boolean Synthesizable Functions. In 2024 34th International           3333552
+     Conference on Field-Programmable Logic and Applications (FPL). IEEE, 140–148.       [23] Yossi Rubner, Carlo Tomasi, and Leonidas J. Guibas. 2000. The Earth Mover’s
+ [5] Alan Tendler Leibel Bacellar, Zachary Susskind, Mauricio Breternitz Jr, Eugene           Distance as a Metric for Image Retrieval. Int. J. Comput. Vis. 40 (2000), 99.
+     John, Lizy Kurian John, Priscila Machado Vieira Lima, and Felipe MG França.              https://doi.org/10.1023/A:1026543900054
+     2024. Differentiable Weightless Neural Networks. In Forty-first International       [24] Omer Sagi and Lior Rokach. 2018. Ensemble learning: A survey. Wiley interdisci-
+     Conference on Machine Learning.                                                          plinary reviews: data mining and knowledge discovery 8, 4 (2018), e1249.
+ [6] Leo Breiman. 1996. Bagging predictors. Machine learning 24 (1996), 123–140.         [25] Zachary Susskind, Aman Arora, Igor DS Miranda, Alan TL Bacellar, Luis AQ
+ [7] Tom Brown, Benjamin Mann, Nick Ryder, Melanie Subbiah, Jared D Kaplan,                   Villon, Rafael F Katopodis, Leandro S de Araújo, Diego LC Dutra, Priscila MV
+                                                                                              Lima, Felipe MG França, et al. 2023. ULEEN: A Novel Architecture for Ultra-
+     Prafulla Dhariwal, Arvind Neelakantan, Pranav Shyam, Girish Sastry, Amanda
+                                                                                              low-energy Edge Neural Networks. ACM Transactions on Architecture and Code
+     Askell, et al. 2020. Language models are few-shot learners. Advances in neural
+                                                                                              Optimization 20, 4 (2023), 1–24.
+     information processing systems 33 (2020), 1877–1901.
+                                                                                         [26] Zachary Susskind, Aman Arora, Igor DS Miranda, Luis AQ Villon, Rafael F
+ [8] S Chatrchyan, G Hmayakyan, V Khachatryan, AM Sirunyan, W Adam, T Bauer,
+                                                                                              Katopodis, Leandro S De Araújo, Diego LC Dutra, Priscila MV Lima, Felipe MG
+     T Bergauer, H Bergauer, M Dragicevic, J Eroe, et al. 2008. The CMS experiment
+                                                                                              França, Mauricio Breternitz Jr, et al. 2022. Weightless neural networks for effi-
+     at the CERN LHC. Journal of instrumentation 3 (2008).
+                                                                                              cient edge inference. In Proceedings of the International Conference on Parallel
+ [9] CMS collaboration et al. 2017. The phase-2 upgrade of the CMS endcap calorime-
+                                                                                              Architectures and Compilation Techniques. 279–290.
+     ter. CMS Technical Design Report CERN-LHCC-2017-023. CMS-TDR-019, CERN
+                                                                                         [27] Zachary Susskind, Alan TL Bacellar, Aman Arora, Luis AQ Villon, Renan Men-
+     (2017).
+                                                                                              danha, Leandro Santiago de Araújo, Diego Leonel Cadette Dutra, Priscila MV
+[10] Giuseppe Di Guglielmo, Farah Fahim, Christian Herwig, Manuel Blanco Valentin,
+                                                                                              Lima, Felipe MG França, Igor DS Miranda, et al. 2022. Pruning weightless neural
+     Javier Duarte, Cristian Gingu, Philip Harris, James Hirschauer, Martin Kwok,
+                                                                                              networks. ESANN 2022 proceedings (2022).
+     Vladimir Loncar, et al. 2021. A reconfigurable neural network ASIC for detector
+                                                                                         [28] Ryan Theisen, Hyunsuk Kim, Yaoqing Yang, Liam Hodgkinson, and Michael W
+     front-end data compression at the HL-LHC. IEEE Transactions on Nuclear Science
+                                                                                              Mahoney. 2024. When are ensembles really effective? Advances in Neural
+     68, 8 (2021), 2179–2186.
+                                                                                              Information Processing Systems 36 (2024).
+[11] Xibin Dong, Zhiwen Yu, Wenming Cao, Yifan Shi, and Qianli Ma. 2020. A survey
+                                                                                         [29] Yaman Umuroglu, Yash Akhauri, Nicholas James Fraser, and Michaela Blott. 2020.
+     on ensemble learning. Frontiers of Computer Science 14 (2020), 241–258.
+                                                                                              LogicNets: Co-designed neural networks and circuits for extreme-throughput
+[12] Javier Duarte, Nhan Tran, Ben Hawks, Christian Herwig, Jules Muhizi, Shvetank
+                                                                                              applications. In 2020 30th International Conference on Field-Programmable Logic
+     Prakash, and Vijay Janapa Reddi. 2022. FastML Science Benchmarks: Accelerating
+                                                                                              and Applications (FPL). IEEE, 291–297.
+     Real-Time Scientific Edge Machine Learning. arXiv preprint arXiv:2207.07958
+                                                                                         [30] Erwei Wang, James J Davis, Peter YK Cheung, and George A Constantinides.
+     (2022).
+                                                                                              2019. LUTNet: Rethinking inference in FPGA soft logic. In 2019 IEEE 27th Annual
+[13] Leopoldo Lusquino Filho, Felipe MG França, and Priscila MV Lima. 2023. WiSARD-
+                                                                                              International Symposium on Field-Programmable Custom Computing Machines
+     based Ensemble Learning. (2023).
+                                                                                              (FCCM). IEEE, 26–34.
+[14] Yoav Freund, Robert E Schapire, et al. 1996. Experiments with a new boosting
+                                                                                         [31] Olivia Weng, Alexander Redding, Nhan Tran, Javier Mauricio Duarte, and Ryan
+     algorithm. In icml, Vol. 96. Citeseer, 148–156.
+                                                                                              Kastner. 2024. Architectural implications of neural network inference for high
+[15] Trevor Hastie, Saharon Rosset, Ji Zhu, and Hui Zou. 2009. Multi-class adaboost.
+                                                                                              data-rate, low-latency scientific applications. arXiv preprint arXiv:2403.08980
+     Statistics and its Interface 2, 3 (2009), 349–360.
+                                                                                              (2024).
+[16] Binglei Lou, Richard Rademacher, David Boland, and Philip HW Leong. 2024.
+                                                                                         [32] Tim Whitaker and Darrell Whitley. 2022. Prune and tune ensembles: low-cost
+     PolyLUT-Add: FPGA-based LUT Inference with Wide Inputs. arXiv preprint
+                                                                                              ensemble learning with sparse independent subnetworks. In Proceedings of the
+     arXiv:2406.04910 (2024).
+                                                                                              AAAI Conference on Artificial Intelligence, Vol. 36. 8638–8646.
+[17] Haiquan Lu, Xiaotian Liu, Yefan Zhou, Qunli Li, Kurt Keutzer, Michael W. Ma-
+                                                                                         [33] Yongquan Yang, Haijun Lv, and Ning Chen. 2023. A survey on ensemble learning
+     honey, Yujun Yan, Huanrui Yang, and Yaoqing Yang. 2024. Sharpness-diversity
+                                                                                              under the era of deep learning. Artificial Intelligence Review 56, 6 (2023), 5545–
+     tradeoff: improving flat ensembles with SharpBalance. arXiv:2407.12996 [stat.ML]
+                                                                                              5589.
+     https://arxiv.org/abs/2407.12996
+                                                                                         [34] Corinna Cortes Yann LeCun and Chris Burges. [n. d.]. MNIST handwritten digit
+[18] Yifang Ma, Zhenyu Wang, Hong Yang, and Lin Yang. 2020. Artificial intelligence
+                                                                                              database. https://yann.lecun.com/exdb/mnist/
+     applications in the development of autonomous vehicles: A survey. IEEE/CAA
+                                                                                         [35] Zhi-Hua Zhou. 2012. Ensemble methods: foundations and algorithms. CRC press.
+     Journal of Automatica Sinica 7, 2 (2020), 315–329.
+                                                                                         [36] Shilin Zhu, Xin Dong, and Hao Su. 2019. Binary ensemble neural network:
+[19] Igor DS Miranda, Aman Arora, Zachary Susskind, Luis AQ Villon, Rafael F
+                                                                                              More bits per network or more networks per bit?. In Proceedings of the IEEE/CVF
+     Katopodis, Diego LC Dutra, Leandro S De Araújo, Priscila MV Lima, Felipe MG
+                                                                                              conference on computer vision and pattern recognition. 4923–4932.
+     França, Lizy K John, et al. 2022. Logicwisard: Memoryless synthesis of weightless
+

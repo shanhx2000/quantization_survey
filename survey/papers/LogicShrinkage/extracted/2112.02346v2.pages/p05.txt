@@ -1,0 +1,85 @@
+Algorithm 1 Logic shrinkage retraining process.                                                                     TensorFlow
+    Inputs:                                                                           Model, dataset,
+                                                                                                                     Training
+                                                                                    activation precision
+       𝐾 ∈ N,                        ⊲ # pre-shrinkage inputs per LUT
+       𝑁˜ ∈ N,                                  ⊲ # pre-shrinkage LUTs
+       𝛿 ∈ [0, 1],                                     ⊲ Target sparsity              Node sparsity 𝜃              Node pruning
+       𝑇 ∈ N,                                   ⊲ # shrinkage iterations
+                                                                                                                  Logic expansion
+       𝑃 ∈ N,                       ⊲ # epochs per shrinkage iteration
+       𝑪ˆ ∈ R2 ×𝑁
+               𝐾   ˜
+                                            ⊲ Pre-shrinkage LUT masks               LUT input sparsity 𝛿          Logic shrinkage
+    Output:
+         ′
+       𝑪ˆ ∈ R2 ×𝑁
+                𝐾    ˜
+                                           ⊲ Post-shrinkage LUT masks                                            Trained network
+ 1: procedure logicShrink
+         ′                                                                                                        LUTNet imple-
+ 2:    𝑪ˆ ← 𝑪ˆ                                                                                                    mentation flow
+ 3:    for 𝑡 ← {1, · · · ,𝑇 } do                                                                           Vivado, LUTNet RTL gnerator
+                                  ′
+                               
+                                                                     ˜ ×𝐾
+ 4:        𝑺 ← getsalience 𝑪ˆ                       ⊲ Per (3); 𝑺 ∈ R𝑁
+                                                                    ≥0
+ 5:        𝒓 ← getRankOrder(vec(𝑺))
+                                                                            Figure 2: Incorporation of logic shrinkage within LUTNet’s
+ 6:        𝛿𝑡 ← 𝛿 × 𝑡/𝑇                                                   fully automated training and FPGA implementation flow.
+                                                       ⊲ 𝑴 ∈ {0, 1}𝑁 ×𝐾
+                                                                     ˜
+ 7:        𝑴 ← vec−1         1 𝒓 <𝛿 𝑁 𝐾
+                                      ˜
+                       ˜    𝑁 ×𝐾            𝑡
+
+            𝑽 ← 0𝑁 ×2 ×2˜   𝐾       𝐾
+ 8:
+                                                                           logic shrinkage transformation matrices 𝑼 are constructed based on
+ 9:         for 𝑛 ← 1, · · · , 𝑁˜ do
+                                                                            𝑴, and the network is retrained with input connections sparsified
+                𝑽 𝑛 ← 𝑰 2 ×2
+                                𝐾       𝐾
+10:                                                                         for 𝑃 epochs. When retraining, we consistently apply all 𝑼 s formed
+11:             for 𝑖 ← {1, · · · , 𝐾 } do                                  in order to ensure that inputs previously severed by logic shrinkage
+12:                 if 𝑚𝑛𝑖 = 1 then                                         remain so from then on. The topology of the portion of the network
+                        𝑽 𝑛 ← 𝑽 𝑛 𝑼 𝑖                          2𝐾 ×2𝐾
+                                            ⊲ Per (6); 𝑽 𝑛 ∈ R
+13:                                                                         not subject to logic shrinkage is preserved throughout this process,
+              ′               ′                                             but its parameters remain trainable.
+14:         𝑪ˆ ← retrain 𝑪ˆ , 𝑽, epochs = 𝑃
+                    ′                                                       5 EVALUATION
+15:     return 𝑪ˆ
+                                                                            5.1 Implementation
+                                                                            For ease of development and evaluation, we engineered logic shrink-
+retraining, logic shrinkage is implemented as one instance of matrix-       age as a bolt-on addition to the existing LUTNet training and hard-
+vector multiplication, which is ideally suited to GPU acceleration.         ware implementation flow [20]. A high-level view of the augmented
+     Although a post-shrinkage LUT mask 𝒄ˆ ′ will always represent a        flow, with the logic shrinkage stage annotated in red, can be found
+simpler function, dependent on fewer inputs, than its predecessor 𝒄ˆ ,      in Figure 2. Now, in addition to the network model, training dataset,
+𝒄ˆ ′ will retain 2𝐾 parameters. While this means that a post-shrinkage      input precision and node pruning level that LUTNet takes as input,
+netlist will contain redundancy, a benefit of this is that such a netlist   the user provides their desired LUT input pruning level as well. The
+will remain compatible with the existing LUTNet implementation              back-end FPGA implementation steps remain unchanged.
+flow. Our experiments revealed that Vivado effectively recognizes              In common with LUTNet, employment of logic shrinkage neces-
+and removes this redundancy during synthesis with no noticeable             sitates no FPGA knowledge. Parameterized Keras layers and C++
+overhead. Representation of sparse input connections in a dense             templates are provided for training and implementation, respec-
+format, as we propose, also simplifies our training software.               tively, enabling low-effort construction of dataflow DNN engines.
+
+4.4    Iterative Pruning                                                    5.2    Benchmarks
+The authors of many network pruning works, including Han et                 We evaluated our approach using the DNN model and dataset com-
+al. [4] and See et al. [16], proposed pruning across multiple iter-         binations detailed in Table 2. Hardware implementations for all
+ations, with each including a post-pruning retraining phase. In             datasets other than ImageNet targeted the Xilinx Kintex UltraScale
+keeping with this approach, we separate our LUT input pruning               XCKU115. For ImageNet, we targeted the largest FPGA available
+process into multiple iterations, each greedier than the last, with         to us: the Virtex UltraScale+ XCVU9P. All implementations met
+retraining following each. In early experiments, we confirmed that          timing at 200 MHz. Our primary comparison point was LUTNet,
+this approach outperforms one-shot pruning, and found that 𝑇 = 3            trained as we described in its original publication [20]. Where pos-
+iterations with 𝑃 = 20 retraining epochs following each performed           sible, we also maintained the BNN baseline, ReBNet [3], used as
+favorably. As exemplified in Figure 3, this setup results in training       the starting point for LUTNet’s logic expansion, and considered its
+stability being reached quickly in each iteration.                          test accuracy to be a performance floor.
+   Algorithm 1 details the iterative logic shrinkage training process.         For fairness of comparison to vanilla LUTNet (and ReBNet), we
+In each of the 𝑇 total iterations, salience scores of all LUT inputs in     used identical experimental settings to those employed for its eval-
+the subset of the network subject to logic shrinkage are evaluated          uation with MNIST, SVHN and CIFAR-10 [20]. Implementations for
+using (3) and then ranked. The input sparsity for iteration 𝑡, 𝛿𝑡 ,         these datasets included all layers: those selected for logic expan-
+increases with 𝑡 until the target sparsity 𝛿 has been reached. Binary       sion (and subsequent shrinkage) were unrolled, with the remainder
+mask 𝑴 indicates the low-salience LUT inputs to be pruned. Finally,         left identical to the BNN starting point. For ImageNet, our design
+

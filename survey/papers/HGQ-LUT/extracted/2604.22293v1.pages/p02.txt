@@ -1,0 +1,75 @@
+    operations, automated RTL generation, and bit-exact em-            backpropagation. After training, the MLP is converted to a
+    ulation for verification, with native support for hybrid           truth table by tracing all possible inputs and outputs and then
+    LUT/arithmetic designs.                                            realized as a logic lookup operation in RTL. In most layers,
+  • A comprehensive evaluation of the proposed framework.              the connections between L-LUTs are pre-defined in a tree-like
+    HGQ-LUT provides significant resource and latency im-              fashion for reduction, while trainable mapping is used between
+    provements while maintaining model accuracy compared               some pre-defined blocks to recover the accuracy loss. Due to
+    to other LAT methods when deploying on FPGAs.                      the large search space for these mappings, the authors used
+                                                                       dynamic scatter/gather operations for the trainable mapping.
+          II. BACKGROUND AND R ELATED W ORK                               We identify two bottlenecks for training efficiency in NLA:
+   LUT-based neural inference exploits FPGAs’ k-input LUT              (1) while high-fan-in L-LUTs are more expressive, they re-
+primitives by replacing arithmetic with table lookups. Many            quire significantly wider and deeper MLPs to approximate
+studies further adopt logical LUTs (L-LUTs), i.e., learned             during training, leading to high computation costs; (2) the re-
+multi-bit truth tables that are compiled onto FPGA LUT                 quired dynamic scattering/gathering operations create irregular
+resources, enabling ultra-low latency DNN inference.                   memory access patterns and suboptimal GPU utilization.
+   We refer to methods that replace nonlinear neuron func-                To overcome these bottlenecks, HGQ-LUT takes a different
+tions by learned multi-input LUTs and optimize the LUT                 approach in the design of the LUT-based layers. For (1), we
+contents during training as LUT-aware training (LAT). Early            choose to use exclusively 1-input L-LUTs (not to be confused
+examples include LUTNet [1] and LogicNets [3]. More recent             with LUT primitives). Note that the number of inputs here
+work replaces neuron computations with multi-input L-LUTs              refers to logical inputs, not bits. A single input is likely
+and compiles them into synthesizable logic, such as Neura-             represented by multiple bits. While 1-input LUTs are less
+LUT [4] and its extensions. NeuraLUT-Assemble (NLA) [2]                expressive, they can be accurately approximated by a shallow
+improves expressiveness by assembling sub-networks into                MLP with only one hidden layer during training, leading to
+higher fan-in logical functions and adopting mixed-precision           significant training speedup.
+LUTs. Other efforts study decomposition and scaling, such                 For (2), since there are only m × n possible mappings
+as ReducedLUT [5], PolyLUT / PolyLUT-Add [6], [7], and                 between m inputs and n outputs when using 1-input L-
+AmigoLUT [8]. Despite good hardware efficiency, practical              LUTs, we may realize all possible mappings simultaneously,
+adoption of LAT-based approaches is still limited by training          and automatically prune away the unnecessary ones during
+cost, manual tuning, and missing unified tooling for hybrid            training via quantization. At each output node of the LUT-
+design and verification. This motivates HGQ-LUT, which                 layer, learned reduction mappings, such as the one proposed
+introduces fast LUT-aware training, automatic fine-grained             in DWN [11], may be used. However, following DWN [11],
+accuracy-resource exploration, and end-to-end integration with         we found that this is not necessary to recover performance
+open-source toolchains for deployable and verifiable hybrid            in realistic cases, whereas a simple summation is sufficient
+LUT/arithmetic designs.                                                to achieve good accuracy and make training and hardware
+   Moreover, we term approaches that keep the trained network          implementation significantly more efficient. Hence, we adopt
+as-is but realize multiplications or matrix-vector products via        summation as the reduction operation in this work. Since the
+memory-based lookup tables as LUT-based arithmetic map-                mathematical structure of such a LUT-layer is similar to that
+ping (LAM) methods. The LUT-LLM [9] and CD-LLM [10]                    of a dense layer with the summation operation as reduction,
+methods are examples of LAM approaches, which use LUT-                 we denote such LUT-layers as LUT-Dense layers.
+based arithmetic for accelerating matmul-like operations.                 The mathematical form of LUT-Dense is shown in Eq. (1),
+                                                                       where xj are the inputs, ai are the outputs, and N is the
+              III. D ESIGN AND O PTIMIZATION
+                                                                       number of inputs.
+   Within the LAT paradigm, we propose HGQ-LUT, a method
+                                                                                                N
+to map DNN inference onto FPGA LUTs with the arithmetic                                   (l)
+                                                                                                X                (l−1)
+                                                                                         ai =         L-LUTi,j (aj       )            (1)
+operations predominantly mapped to logic lookup operations.
+                                                                                                j=1
+A. Architecture of LUT-layers
+                                                                          We further show that such LUT-layers can approximate any
+   While existing LAT methods, such as NLA [2], focus on               continuous function, similar to conventional dense layers in a
+efficiency when deployed on FPGAs, they come at the expense            multi-layer perceptron (MLP). Consider the l-th dense layer
+of training time, resulting in training times that are orders                                       (l−1)
+                                                                       shown in Eq. (2), where aj            is the activation of the j-th
+of magnitude slower than those of conventional DNNs. In                                                  (l)       (l)
+                                                                       neuron in the previous layer, wij and bi are the weights and
+particular, NLA uses interconnected ensembles of logic lookup                                         (l)
+                                                                       biases of the current layer, ϕ is the activation function, and
+tables [2] (L-LUTs) to replace an MLP. In NLA, an L-LUT is              (l)
+                                                                       ai is the i-th activation value of the current layer.
+a truth table with F inputs and 1 output, with each input/output
+being a fixed-point number or binary vector. At training
+                                                                                                                            
+                                                                                                    N
+                                                                                      (l)                 (l) (l−1)      (l)
+                                                                                                  X
+time, each L-LUT is implemented as a full-precision MLP,                            ai = ϕ(l)          wij aj       + bi             (2)
+and the weights of the MLP are optimized via conventional                                          j=1
+
+
+
+
+                                                                   2
+

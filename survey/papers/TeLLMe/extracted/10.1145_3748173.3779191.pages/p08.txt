@@ -1,0 +1,116 @@
+TeLLMe: An Efficient End-to-End Ternary LLM Prefill and Decode Accelerator with Table-Lookup Matmul on Edge FPGAs        FPGA ’26, February 22–24, 2026, Seaside, CA, USA
+
+
+as a single, contiguous address space for simplified
+                                                 m indexing ex-                      SRAM compared to the on-chip BRAM/URAM available on FP-
+                                                     𝑑′      𝑑′
+                                          l
+planation. Its array size is configured as [ 𝑑 ′ ffn , (𝑇model                       GAs. To address these challenges, we propose the reverse attention
+                                                          ×𝐺 ) , 𝑑 model ].
+                                                     model                           method, which utilizes fused attention and reverse reorder schedul-
+With weight index request 1 ≤ 𝑎, 𝑏 ≤ 𝑑 ffn from TLMM engine, the
+                                                                                     ing, specifically tailored for edge FPGAs.
+address mapping is given by:
+                                                                                     3.6.2 Reversed and Fused Attention. The reverse attention schedul-
+          
+          
+          
+                 
+                 
+                 
+                  0,        q, k, v, o projection                                   ing is depicted in Fig. 6c. Assume that the current sequence length
+                 𝑏
+                 
+                           , Up projection
+          
+          𝑥 = 𝑑
+          
+          
+                     model
+                                                                                     of the prefill tokens is 𝑁 , with 1 < 𝑖 ≤ 𝑁 and 1 < 𝑗 ≤ 𝑁 represent-
+                      𝑎                                  .      (7)                 ing the current token indices for q and k, v, respectively. There are a
+                   𝑑 model , Down projection
+                 
+                     ′
+          
+                
+                 
+          
+                
+          𝑦 = 𝑎 mod 𝑑 ′                                                             total of 𝑁 h heads. The operator of qkv denotes the fused operation.
+                                       𝑧 = 𝑏 mod 𝑑 model,
+          
+                            model ,                                                 The kernel fusion computation can be considered a special case
+3.4.3 Off-chip DDR Weight Transfer. As illustrated in Fig. 5, the                    of Flash Attention V2 [30] when the block size is equal to 1. The
+WBMU connects to the DDR memory system via three high per-                           head-wise formula for the case with two consecutive blocks can be
+formance (HP) ports: HP0, HP1, and HP3. The AXI interface for                        written as follows:
+these ports is configured with a 256-bit data width, a burst size
+                                                                                                      (𝑖 ) q𝑖 k𝑖T (𝑖 )
+                                                                                                                                                            
+of 16, and an outstanding transaction limit of 16, following the                                     
+                                                                                                     
+                                                                                                      𝑠 = √ , 𝑚 = max 𝑚 (𝑖 −1) , 𝑠 (𝑖 )
+                                                                                                                   𝑑h
+guidelines in [29]. During weight loading, the three HP ports trans-
+                                                                                                     
+                                                                                                     
+                                                                                                     
+                                                                                                         (𝑖 )     𝑚 (𝑖 −1) −𝑚 (𝑖 ) (𝑖 −1)       (𝑖 )     (𝑖 )                (8)
+mit data in parallel, as each is connected to an independent DDR                                     
+                                                                                                      ℓ      = 𝑒                 ℓ        + 𝑒 𝑠 −𝑚
+                                                                                                     
+Quality of Service (QoS) channel as shown in Fig. 2. This paral-                                      o (i) = 𝑒𝑚 (𝑖 −1) −𝑚 (𝑖 ) o (𝑖 −1) + 𝑒 𝑠 (𝑖 ) −𝑚 (𝑖 ) v𝑖
+                                                                                                     
+                                                                                                     
+lelism results in a combined bandwidth of 768 bits per AXI access                                    
+                                                                                     where 𝑚 denotes the running maximum value, 𝑠 (𝑖 ) represents
+                                                                                               (𝑖 )
+cycle. As shown in Fig. 5(b), each 768-bit transfer is structured to
+                                                                                     the dot product score, ℓ (𝑖 ) is the denominator factor, and o (𝑖 ) is the
+carry ⌈(768 − 16)/(𝑇 × 𝐵)⌉ widx and one FP16 RMSNorm weight.
+                                                                                     numerator vector. After all inputs have been processed (up to step
+In our design, with parameters 𝑇 = 28 and 𝐵 = 5, a single pipelined
+                                                                                     N), the final attention output is computed as the division of the
+burst request can convey up to five weight index vectors and one
+                                                                                     final numerator by the final denominator o (𝑖 ) /ℓ (𝑖 ) . Compared to
+RMSNorm weight in one transfer out of 16 burst AXI data.
+                                                                                     a naive implementation, this online algorithm avoids generating
+                                                                                     the large intermediate attention score matrix S, saving significant
+3.5     RMS-MAX Unit                                                                 off-chip DDR access. It also breaks the data dependency on finding
+The RMS-MAX unit integrates RMS normalization with channel-                          a global maximum value, which enables streaming computation
+wise max finding. It performs FP32 accumulation and FP16 scaling                     and operation fusion.
+to compute the norm, then streams results to identify the global                         Regarding detailed schedule, instead of starting from the first
+channel maximum for subsequent (de)quantization. By decoupling                       token q1 , our schedule begins from q𝑁 −1 . Specifically, the level of
+max-finding from quantization and enabling concurrent execution,                     parallelism is set to 𝑁 pe . The factor 𝑁 pe also implies that the PE
+the design eliminates memory dependencies and optimizes process-                     buffer can store 𝑁 pe tokens of q𝑖 . In each iteration, one q𝑖 token
+ing throughput.                                                                      is loaded onto the buffer of PEs with unicast (with the first batch
+                                                                                     loading q𝑁 to q𝑁 −3 ). Simultaneously, the corresponding k 𝑗 and v 𝑗
+3.6     Reversed Prefill Attention Unit                                              tokens are loaded to PEs in multicast. After all 𝑁 k 𝑗 and v 𝑗 tokens
+3.6.1 Prefill Attention Challenge on edge FPGAs. The prefill at-                     have been loaded and the fused-kernel computation is completed,
+tention of LLM requires significant resources and bandwidth for                      the next iteration will evict 𝑁 pe k 𝑗 and v 𝑗 tokens, starting from
+multi-token computation at the sequence length of 𝑁 , especially                     k𝑁 −3 and v𝑁 −3 , to avoid redundant computations arising from the
+for attention computation, which involves softmax and matrix-to-                     causal attention mask. Once all computation with regard to the
+matrix multi-head operations with a complexity of 𝑁 2 . Given the                    loaded qs is completed, the o (𝑖 ) /ℓ (𝑖 ) , 𝑖 = 𝑁 to 𝑁 − 3 for all heads are
+limited memory bandwidth and finite computational units of DSP                       pushed to the as consecutive heads consist the hidden dimension.
+for FP operation on edge FPGAs, the computation order of prefill                     The microarchitecture state at step 4 is depicted in Fig. 7. Each PE
+attention should be carefully scheduled to meet these requirements.                  is divided into a head-wise multiplication and accumulation (MAC)
+Otherwise, it may be constrained by the bandwidth limitations of                     unit, a rescale and accumulation unit for the output vector and
+the edge FPGA, as shown in the naive attention scheduling in Fig.                    denominator factor, and a final division and output unit.
+6b [16]. When we have 𝑁 pe processing elements (PEs), the band-                          The iteration continues until all 1 < 𝑖 ≤ 𝑁 , 1 < 𝑗 ≤ 𝑁 are tra-
+width requirement will be 𝑁 pe as well. The more PE we have, the                     versed. In this approach, the only required input buffers are for 𝑁 pe
+larger the amount of data will be required from DDR, bounded by                      q𝑖 tokens, one k 𝑗 , and one v 𝑗 . Additionally, the intermediate buffers
+the total bandwidth.                                                                 of the 𝑁ℎ heads include: 𝑁ℎ × 𝑁 pe multi-head MAC intermediate
+   Furthermore, 𝑁 × 𝑁 × 𝑁 head elements are stored back to DDR                       results 𝑠, 𝑁ℎ × 𝑁 pe multi-head previous max values 𝑚, 𝑁ℎ × 𝑁 pe
+and loaded on chip as the softmax matrix S. The fusion of oper-                      intermediate denominators ℓ, as well as the output vector o buffer
+ations such as QKT , softmax, and SV can reduce the additional                       sized 𝑑 model × 𝑁 pe . The trade-off also includes minor computational
+                                                                                                                                                 (𝑖 −1) −𝑚 (𝑖 )
+accesses to DDR. The state-of-the-art kernel fusion implementa-                      overhead: an additional exponentiation, 𝑒𝑚                                 , is required to
+tion for resource-abundant GPUs is Flash Attention [30]. However,                    rescale previous results when the running maximum is updated.
+GPU-optimized computation is not suitable for FPGAs, as GPUs                         Additionally, the state of the running numerator o and denominator
+have many more computational cores and much larger on-chip                           ℓ are maintained with two extra floating point rescales.
+
+
+
+
+                                                                               253
+

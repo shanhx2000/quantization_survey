@@ -1,0 +1,77 @@
+,
+,
+                                                                                      Ye Qiao, Zhiheng Chen, Yifan Zhang, Yian Wang, and Sitao Huang
+
+demonstrating the viability of lookup table (LUT)-centric accel-         Although the model weights are quantized to 4-bit, the decoding
+erators. However, to our knowledge, TeLLMe is the first to ap-           computations rely on unquantized FP16 activations, thereby requir-
+ply a ternary, table-lookup matmul design to end-to-end LLM in-          ing all operations to be conducted in FP16. Moreover, hardware ac-
+ference (prefill and decoding). Furthermore, it integrates LLM-          celeration is limited to the decoding stage and does not address the
+specific optimizations—fused attention for prefill, disaggregated pre-   computational demands of the prefill stage. LLaMAF [16] targets
+fill/decoding dataflows, streaming fusion of dequantization, quan-       TinyLLaMA model with int8 quantization on ZCU102 with speed
+tization, element-wise operations, etc., and URAM-aware weight           of 1.5 tokens/s. It leverages pipelined matrix-vector units on FPGA
+orchestration. With these optimizations, our proposed TeLLMe de-         and asynchronous scheduling for non-linear operators on ARM A53
+livers state-of-the-art efficiency on actual FPGA boards. Our key        cores, but suffers from ARM-FPGA communication and ignore the
+contributions include:                                                   prefill stage. Edge-MoE [17] introduces a memory-efficient MoE
+• End-to-end accelerator for ternary LLMs. We build, to our              vision transformer accelerator using dynamic task-level sparsity.
+   knowledge, the first edge FPGA accelerator that employs a table-      A key technique is the specialized reordering to enable the data
+   lookup matmul engine for ternary LLMs with full support for           reuse of attention computation for edge FPGAs when the attention
+   both prefill and decoding, achieving up to 25 tokens/s genera-        score matrix is dense. SECDA [18] designs the matrix multipli-
+   tion throughput and up to 143 tokens/s prefill throughput while       cation accelerator supporting block FP quantized operations on
+   consuming under 5 W.                                                  PYNQ, reducing latency by 11x compared to dual-core Arm NEON-
+• Ternary table-lookup matmul. We propose a table-lookup-                based CPU execution for the TinyLLaMA model. However, the
+   based matrix multiplication (TLMM) unit optimized for FPGAs           tokens/s is only 0.58, which means 2 seconds for one token genera-
+   that reuses grouped activations and performs online accumula-         tion. MEADOW [19] presents a memory-efficient weight packing
+   tion for ternary multiplications across attention projections and     framework for low-power edge LLMs, implemented on the Xilinx
+   the feed-forward network (FFN).                                       ZCU102 FPGA, with approximately 10W power consumption. It
+• URAM-aware weight orchestration. We introduce fine-grained             introduces a weight packing strategy for memory-efficient linear
+   URAM buffering for high-throughput weight streaming from off-         operation in both prefill and decoding stages. However, they only
+   chip memory and provide an analytic method to optimize TLMM           implement the INT8 matmul without considering the end-to-end
+   engine parameter selection under URAM and LUT constraints.            acceleration of FP16 smooth and dequant operation that supports
+• Streaming fusion with mixed precision. We fuse floating-               the utilized INT8 smoothquant [20]. It reaches the prefill speed up
+   point (FP) dequantization, integer (INT) quantization, and ele-       to approximately 0.64 ms at 64 tokens and decoding speed up to 2
+   mentwise operations (residual add, rotary embedding, etc) around      token/s for the OPT 1.3B model from the profiling result. Compared
+   the INT-based TLMM to enable mixed-precision execution and            to these, our work is the first to unify binary weight inference, high
+   overlap compute with dataflow architecture.                           throughput prefill/decoding support, and FPGA memory hierarchy
+• Disaggregated prefill and decoding attention. We separate              optimization into one cohesive design.
+   the attention pipelines to match their distinct compute/memory
+   patterns. For prefill, we design a fused attention unit with a        2.2    LLMs on High-performance FPGAs
+   reversed-attention mechanism and a fully fused pipeline that
+                                                                         LightMamba [21] introduces an FPGA-friendly post-training quan-
+   minimizes off-chip traffic and avoids redundant masked com-
+                                                                         tization algorithm for the Mamba2-2.7B model, supporting W4A4
+   putation. For decoding, we exploit on-chip memory to retain
+                                                                         quantization. Deployed on high-end Versal VCK190 and U280 FP-
+   intermediate softmax scores and prevent DDR reloads.
+                                                                         GAs, it achieves throughputs of 7.21 and 93 tokens/s, respectively.
+In summary, TeLLMe demonstrates that a LUT/URAM-native, table-
+                                                                         FlightLLM [22] deploys the LLaMA2-7B model on Alveo U280
+lookup matmul engine co-designed with LLM-specific dataflows
+                                                                         and Versal VHK158 FPGAs, outperforming NVIDIA GPUs in single-
+can unlock end-to-end ternary inference on resource-constrained
+                                                                         batch inference with a throughput of 153 tokens/s. EdgeLLM [23]
+FPGAs. To our knowledge, it is the first accelerator to realize table-
+                                                                         utilizes the VCU128 FPGA with HBM to deploy LLaMA2-7B, achiev-
+lookup matmul for LLMs with comprehensive support for prefill
+                                                                         ing a higher decoding speed than FlightLLM. TerEffic [24] deploys
+and decoding on real hardware, establishing a strong baseline for
+                                                                         a ternary 1.3B non-transformer model on the Alveo U280, achiev-
+energy-efficient, low-latency generative AI at the edge.
+                                                                         ing a remarkable 1400 tokens/s. However, its reliance on soft logic
+                                                                         for ternary matrix multiplication, rather than a table-lookup ap-
+2 Background and Related Work                                            proach, results in over 700K LUTs consumed for redundant par-
+2.1 Transformer/LLM Acceleration on Edge                                 alleled ternary matmul. These works leverage high-end FPGAs
+                                                                         with over 500K LUTs, thousands of DSP units, thousands of BRAM
+Deploying Transformers on FPGAs is challenging due to limited
+                                                                         cells, HBM providing 460 GB/s bandwidth, and power consump-
+bandwidth and logic resources. Several works have explored quan-
+                                                                         tion exceeding 50W, with costs exceeding $10,000 (vs. $248 for the
+tized Transformer accelerators on embedded FPGAs/CPUs. T-MAC
+                                                                         KV260) [25]. While these platforms maximize FPGA performance,
+[15] implements a TLMM kernel for CPUs using low-bit weights
+                                                                         their performance is not directly comparable to edge FPGAs.
+and high-bit activations. It achieves notable performance on edge
+CPUs. Moreover, the prefill speed is not ideal and close to the decod-
+ing throughput, suffering from the lack of parallelism computation       2.3    Existing Table Lookup Works on FPGAs
+bound inside edge CPUs. Li et al. [11] successfully implemented a        Using DSP48E1 blocks for 1.58-bit TLMM on FPGAs is highly ineffi-
+4-bit quantized LLaMA2-7B model on the AMD KV260 platform.               cient due to their design for high-throughput, fixed-point arithmetic
+

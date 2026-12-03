@@ -1,0 +1,926 @@
+                                                                Logic Shrinkage: Learned FPGA Netlist Sparsity
+                                                                    for Efficient Neural Network Inference
+                                                              Erwei Wang                                                  James J. Davis                            Georgios-Ilias Stavrou
+                                                    Imperial College London                                         Imperial College London                          Imperial College London
+                                                    London, United Kingdom                                         London, United Kingdom                            London, United Kingdom
+                                                  erwei.wang13@imperial.ac.uk                                     james.davis@imperial.ac.uk                                 georgios-
+                                                                                                                                                                 ilias.stavrou18@imperial.ac.uk
+
+                                                        Peter Y. K. Cheung                                     George A. Constantinides                           Mohamed S. Abdelfattah
+                                                     Imperial College London                                      Imperial College London                             Cornell University
+                                                     London, United Kingdom                                       London, United Kingdom                          New York, NY, United States
+arXiv:2112.02346v2 [cs.LG] 2 Jan 2022
+
+
+
+
+                                                     p.cheung@imperial.ac.uk                                  g.constantinides@imperial.ac.uk                       mohamed@cornell.edu
+                                        ABSTRACT                                                                                      KEYWORDS
+                                        FPGA-specific DNN architectures using the native LUTs as in-                                  LUT-based neural networks, binary neural networks, pruning.
+                                        dependently trainable inference operators have been shown to                                  ACM Reference Format:
+                                        achieve favorable area-accuracy and energy-accuracy tradeoffs.                                Erwei Wang, James J. Davis, Georgios-Ilias Stavrou, Peter Y. K. Cheung,
+                                        The first work in this area, LUTNet, exhibited state-of-the-art per-                          George A. Constantinides, and Mohamed S. Abdelfattah. 2022. Logic Shrink-
+                                        formance for standard DNN benchmarks. In this paper, we propose                               age: Learned FPGA Netlist Sparsity for Efficient Neural Network Inference.
+                                        the learned optimization of such LUT-based topologies, resulting                              In Proceedings of the 2022 ACM/SIGDA International Symposium on Field-
+                                        in higher-efficiency designs than via the direct use of off-the-shelf,                        Programmable Gate Arrays (FPGA ’22), February 27–March 1, 2022, Virtual
+                                        hand-designed networks. Existing implementations of this class of                             event. ACM, New York, NY, USA, 11 pages. https://doi.org/10.1145/3490422.
+                                        architecture require the manual specification of the number of in-                            3502360
+                                        puts per LUT, 𝐾. Choosing appropriate 𝐾 a priori is challenging, and
+                                        doing so at even high granularity, e.g. per layer, is a time-consuming                        1    INTRODUCTION
+                                        and error-prone process that leaves FPGAs’ spatial flexibility un-                            Deep neural network (DNN) inference is particularly well suited
+                                        derexploited. Furthermore, prior works see LUT inputs connected                               to custom hardware acceleration due to the application’s inherent
+                                        randomly, which does not guarantee a good choice of network                                   parallelism. In order to exploit this in the quest for ever-greater
+                                        topology. To address these issues, we propose logic shrinkage, a                              performance within given area and power budgets, researchers
+                                        fine-grained netlist pruning methodology enabling 𝐾 to be auto-                               and industrial practitioners alike are increasingly turning to low-
+                                        matically learned for every LUT in a neural network targeted for                              precision data types [1, 17, 22]. Binary neural networks (BNNs),
+                                        FPGA inference. By removing LUT inputs determined to be of low                                in which weights and activations assume one of just two values,
+                                        importance, our method increases the efficiency of the resultant                              see this concept taken to the extreme. Figure 1a shows a generic
+                                        accelerators. Our GPU-friendly solution to LUT input removal is                               BNN implementation of the quantized linear dot product operation
+                                        capable of processing large topologies during their training with                             central to DNN inference, wherein
+                                                                                                                                                                          XNOR gates perform multi-
+                                        negligible slowdown. With logic shrinkage, we better the area and                             plication. Here, output 𝑦 = 𝜙 𝒙 T𝒘 , with inputs 𝒙 ∈ {−1, 1}𝑁 ,
+                                        energy efficiency of the best-performing LUTNet implementation
+                                        of the CNV network classifying CIFAR-10 by 1.54× and 1.31×, re-                               weights 𝒘 ∈ {−1, 1}𝑁 and activation function 𝜙 : N ≥0 → {−1, 1}.
+                                        spectively, while matching its accuracy. This implementation also                             Such structures are compact and eminently parallelizable. When
+                                        reaches 2.71× the area efficiency of an equally accurate, heavily                             deployed on field-programmable gate arrays (FPGAs), however,
+                                        pruned BNN. On ImageNet with the Bi-Real Net architecture, em-                                their simplicity tends to lead to underuse of the rich compute and
+                                        ployment of logic shrinkage results in a post-synthesis area reduc-                           routing resources that the target device provides.
+                                        tion of 2.67× vs LUTNet, allowing for implementation that was                                    We previously posited that more complex networks—netlists of
+                                        previously impossible on today’s largest FPGAs.                                               small lookup tables (LUTs)—would ideally suit FPGA implementa-
+                                                                                                                                      tion due to their architectural similarity to the target fabric [20].
+                                                                                                                                      In that work, LUTNet, a BNN is first sparsified before its remain-
+                                        CCS CONCEPTS                                                                                  ing XNORs are replaced with trainable 𝐾 : 1 Boolean operators: a
+                                        • Hardware → Reconfigurable logic and FPGAs; Logic syn-                                       process we termed logic expansion. Each of these, directly imple-
+                                        thesis; • Computing methodologies → Machine learning.                                         mentable as a 𝐾-LUT, has 𝐾× more inputs than its XNOR predeces-
+                                                                                                                                      sor, enabling recovery of the accuracy lost due to pruning. Formally,
+                                                                                                                                                      (𝑛)
+                                                                                                                                      LUT 𝑛 takes 𝑥˜𝑖 ∼ 𝒙, 𝑖 ∈ {1, · · · , 𝐾 } as input. The weights are
+                                        Permission to make digital or hard copies of all or part of this work for personal or         hardened within the LUT masks and so no longer appear externally.
+                                        classroom use is granted without fee provided that copies are not made or distributed
+                                        for profit or commercial advantage and that copies bear this notice and the full citation     The result of this transformation is a fast and efficient task-specific
+                                        on the first page. Copyrights for components of this work owned by others than ACM            inference accelerator. This is exemplified in Figure 1b, in which 𝑁˜
+                                        must be honored. Abstracting with credit is permitted. To copy otherwise, or republish,
+                                        to post on servers or to redistribute to lists, requires prior specific permission and/or a   𝐾-LUTs (here, 3-LUTs) have been substituted for 𝑁 XNOR gates.
+                                        fee. Request permissions from permissions@acm.org.                                            Since 𝑁˜ ≪ 𝑁 , compaction of the adder tree more than compen-
+                                        FPGA ’22, February 27–March 1, 2022, Virtual event.                                           sates for the marginal area penalty attributable to the 𝐾-LUTs. With
+                                        © 2022 Association for Computing Machinery.
+                                        ACM ISBN 978-1-4503-9149-8/22/02. . . $15.00                                                  LUTNet, we reported area efficiency improvements of around 2×
+                                        https://doi.org/10.1145/3490422.3502360                                                       over ReBNet [3], the state-of-the-art BNN at the time, for problems
+                                                         (1)                                                        (1)
+                                                   𝑥˜ 1                                                       𝑥˜ 1
+        𝑥1
+                                                         (1)                                                        (1)
+                                                   𝑥˜ 2        3-LUT                                          𝑥˜ 2            3-LUT
+       𝑤1
+                                                      (1)                                                        (1)
+
+
+
+
+                                                                                     m
+
+
+
+
+                                                                                                                                                   m
+                                      
+        𝑥2                                         𝑥˜ 3                                                       𝑥˜ 3
+
+
+
+                            log2 (𝑁 )
+                                              ①                                                       ②
+
+
+
+
+                                                                                log2 𝑁˜
+
+
+
+
+                                                                                                                                              log2 𝑁˜
+                                                               3-LUT                                                          3-LUT
+       𝑤2                                                (2)
+                                                   𝑥˜ 1
+        𝑥3                 
+
+
+
+
+                                                                                l
+
+
+
+
+                                                                                                                                             l
+                                                         (2)
+                       Σ                  𝑦        𝑥˜ 2        3-LUT        Σ                    𝑦                            0-LUT      Σ               𝑦
+       𝑤3
+                                                      (2)
+                                                   𝑥˜ 3
+               ..                                                ..                                                             ..
+                .                                               .                                                            .
+                                                      𝑁˜                                                        𝑁˜˜
+                                                  𝑥˜ 1                                                     𝑥˜ 1
+       𝑥𝑁
+                                                         𝑁˜
+                                                  𝑥˜ 2       3-LUT                                                          2-LUT
+       𝑤𝑁                                                                                                       
+                                                         𝑁˜                                                     𝑁˜˜
+                                                  𝑥˜ 3                                                       𝑥˜ 3
+                                                                                                                          (c) Logic-shrunk architec-
+                    (a) BNN                                           (b) LUTNet
+                                                                                                                          ture
+
+Figure 1: Summary of our proposed training regime, demonstrating the structural transformation of a single DNN channel
+from a BNN (a) to a logic-shrunk architecture (c). In ①, the BNN is sparsified and logic-expanded, producing a LUTNet archi-
+tecture (b) with 𝑁˜ ≪ 𝑁 𝐾-LUTs (3-LUTs in this example) replacing 𝑁 XNORs. LUT input pruning sees each 𝐾-LUT 𝑛 replaced
+                                                                                             ∼
+                                                                                             ∼
+with a 𝐾𝑛′ -LUT, where 𝐾𝑛′ ≤ 𝐾. When 𝐾𝑛′ = 0, LUT 𝑛 can be removed entirely. This results in 𝑁 ≤ 𝑁˜ .
+
+
+of widely varying scale. More recent tools, including NullaNet [12]                        • We cast LUT input removal as a matrix-vector operation,
+and LogicNets [18], also generate small LUTs as core components,                             enabling us to take advantage of GPUs for its realization.
+but LUTNet remains unique in directly exposing a netlist’s LUTs as                         • We present a TensorFlow-based implementation of logic
+differentiable functions trainable via stochastic gradient descent.                          shrinkage, in which DNNs composed of LUTs of fixed size
+   In such a LUT-based network, fixed 𝐾 will inevitably be sub-                              are automatically transformed into sparser, heterogeneous
+optimal. For example, while it may be the case that 6-LUTs map                               networks more efficiently mappable onto FPGAs.
+particularly well to a given device, 𝐾 = 6 may be too many (or too                         • We empirically explore the effects of logic shrinkage on area
+few) inputs for a given node to suit the training data. We there-                            efficiency and accuracy via comparison with LUTNet [20],
+fore propose that the size of each LUT be learned during training.                           our state-of-the-art FPGA-specific DNN inference topology,
+Starting from a netlist of 𝐾-LUTs, we achieve this by removing                               across a broad range of standard network models and datasets.
+input connections determined to be unimportant, resulting in a                              We also experimentally determine logic shrinkage’s impact
+new netlist in which 𝐾𝑛′ ≤ 𝐾 ∀𝑛 ∈ 1, · · · , 𝑁˜ . Where 𝐾𝑛′ = 0, LUT                         on energy and training efficiency. Against LUTNet with fixed
+𝑛 can be removed entirely. We exemplify this process in Figure 1c,                           𝐾 = 4, ordinarily the best-performing choice of constant 𝐾,
+                                       ∼
+                                       ∼
+in which the total number of LUTs 𝑁 ≤ 𝑁˜ , tending to further re-                            we achieve area compression of 1.54× and an energy saving
+duce area. The heterogeneity of the resultant netlists plays to the                          of 1.31× for the CNV network [19] classifying the CIFAR-10
+strengths of FPGA synthesis tools, which are adept at the low-level                          dataset [5] while reaching comparable accuracy. Finally, we
+optimization of small Boolean functions. We find that networks                               report positive results at scale, with our logic-shrunk Bi-Real
+constructed in this way are superior to their homogeneous counter-                           Net [9] design classifying ImageNet [2] demanding 2.67×
+parts, requiring fewer device resources to reach a target accuracy.                          lower post-synthesis area than LUTNet.
+   We take inspiration from the field of neural architecture search                        • We provide an open-source release1 of our work for the com-
+(NAS), in which a sparse and efficient topology is typically found by                        munity to use and build upon.
+cutting away parts of a dense network [15]. While our end goal is
+similar, the netlist-level NAS we propose presents unique challenges.           2 RELATED WORK
+In particular, unlike standard topologies with a single weight per
+node, each node in a network of 𝐾-LUTs has 𝐾 inputs sharing                     2.1 FPGA-Tailored DNN Architectures
+2𝐾 trainable parameters. Severance of one LUT input requires the                LUT-based DNN inference accelerators have been shown to achieve
+manipulation of all 2𝐾 entries within the respective truth table.               remarkable performance when deployed on FPGAs. NullaNet [12]
+Given that modern DNNs contain hundreds of thousands or even                    and LogicNets [18] were conceived with small-scale classification
+millions of nodes, naïve operation on all of these would quickly                tasks in mind, for which they reached latency in the tens of nanosec-
+become intractable. We thus present a vectorized implementation                 onds and throughput in the hundreds of millions of samples per sec-
+of our input pruning proposal ideally suited to GPU acceleration.               ond. Going beyond FPGA-tailored network design, our previously
+   In this paper, we present logic shrinkage: the automated search              proposed LUTNet topologies can be trained via stochastic gradi-
+for, and construction of, DNN inference topologies featuring learned            ent descent [20]. LUTNet’s trainable netlists are compatible with
+netlist sparsity. We make the following novel contributions.                    common machine learning optimization strategies such as pruning,
+
+    • We propose a method for the evaluation of input connection
+      salience within a netlist of LUTs used for DNN inference.                 1 https://github.com/awai54st/Logic-Shrinkage
+thereby affording opportunities for increased performance and effi-      of “atomic blocks” and greatly increasing the number of possible
+ciency. Furthermore, the LUTNet approach suits tasks spanning a          output architectures vs DARTS [10]. This richness in flexibility
+broad range of scales, including ImageNet classification.                resulted in the production of state-of-the-art ImageNet classifiers.
+   LUTNet netlists tend to be large due to the one-to-one mapping           We propose a network topology search approach analogous to
+between DNN nodes and LUTs. Consequently, in typical deploy-             prior works on NAS. We start with an overprovisioned 𝐾-LUT-
+ments, only a subset of network layers are logic-expanded: the           based architecture—a supernet—and selectively remove its redun-
+remainder are kept as standard BNN structures. We have also pro-         dancy at ultra-fine granularity via LUT input pruning.
+posed a time-multiplexed version of the LUTNet architecture, which
+negates the need for each LUT to be specific to a single node by rein-
+troducing runtime-variable weights [21]. This increases LUTNet’s         3    BACKGROUND: LOGIC EXPANSION
+scalability, but also reduces its potential area and energy efficiency   To enable post-logic expansion retraining for LUTNet, we defined
+gains over BNNs due to the lost freedom in LUT specialization.           an interpolating extension to the complete set of 𝐾 : 1 Boolean
+   We use LUTNet netlists as a starting point for logic shrinkage,       operations as our training function [20]:
+and demonstrate that the resultant designs are more area and energy                                            𝐾 
+                                                                                                                                  !
+                                                                                                                              
+                                                                                                                            (𝑛)
+                                                                                                  ∑︁           Ö
+efficient. Our automated design flow maintains the deployment                       𝑓 𝒙˜ (𝑛) =             𝑐ˆ𝒅     1 − 𝑑𝑘 𝑥˜𝑘       .  (1)
+flexibility, scalability and ease of use of LUTNet’s. To evaluate                                   𝒅 ∈ {−1,1}𝐾       𝑘=1
+the potential of logic shrinkage in the most generic setting, we
+assume the use of hardened weights, in line with vanilla LUTNet.         Real-valued parameters 𝒄ˆ are trainable with stochastic gradient
+Our approach could be applied to time-multiplexed architectures,         descent and, when binarized for use during inference, represent
+however we would similarly expect lower gains from doing so.             LUT masks, 𝒄. (1) expands as
+                                                                                                                                          
+                                                                                                              (𝑛)                        (𝑛)
+                                                                                                        +             +           −            if 𝐾 = 1
+                                                                                         
+                                                                                         
+                                                                                          𝑐ˆ (−1)    1    𝑥˜ 1         ˆ
+                                                                                                                        𝑐 (1)   1     𝑥˜ 1
+2.2    Activation Pruning
+                                                                                         
+                                                                                         
+                                                                                         
+                                                                                         
+                                                                                         
+                                                                                                                                    
+Activations within a DNN commonly contribute to its output to                                                     (𝑛)             (𝑛)
+                                                                                         
+                                                                                         
+                                                                                         
+                                                                                          𝑐ˆ (−1,−1) 1 + 𝑥˜ 1             1 + 𝑥˜ 2
+varying degrees. Activation pruning exploits this by assigning com-                      
+                                                                                         
+                                                                                                                                       
+                                                                                                                    (𝑛)              (𝑛)
+                                                                                         
+pute only to those with high relative importance (or salience),                          +  𝑐ˆ           1  + 𝑥˜         1  −  𝑥˜
+                                                                                                  (−1,1)
+                                                                                
+                                                                              𝑓 𝒙˜ (𝑛) =
+                                                                                         
+                                                                                                                   1                2
+leading to increased efficiency. While crude attempts to establish                                                                         if 𝐾 = 2 (2)
+salience, such as taking the mean of activations across a training                                                  (𝑛)              (𝑛)
+                                                                                            +                  −               +
+                                                                                         
+                                                                                         
+                                                                                         
+                                                                                              𝑐ˆ (1,−1)    1    𝑥˜ 1       1     𝑥˜ 2
+dataset, were reportedly unsuccessful [11], use of the partial de-                       
+                                                                                                                                     
+                                                                                                                  (𝑛)              (𝑛)
+                                                                                         
+                                                                                            + 𝑐ˆ (1,1) 1 − 𝑥˜ 1            1 − 𝑥˜ 2
+rivative of a cost function with respect to the activations has been                     
+                                                                                         
+                                                                                         
+                                                                                         
+shown to work well [7, 11]. Such a partial derivative—an activation                      
+                                                                                         
+                                                                                         
+                                                                                         
+gradient—quantifies the impact of a perturbation of that activation                      
+                                                                                         
+                                                                                         · · ·
+                                                                                         
+                                                                                                                                               ···
+on the output of the network. It is intuitive to therefore prioritize                    
+activations with low gradient magnitude for pruning. Molchanov et        for 𝐾 ∈ N>0 , with each polynomial comprising 2𝐾 trainable param-
+al. [11] and Lee et al. [7] both took this approach, reporting state-    eters. We use a logic-expanded, retrained network as the starting
+of-the-art results with and without retraining, respectively.            point for logic shrinkage.
+    For the aforementioned works, which targeted standard DNN
+topologies, it was assumed that the gradients of activations within
+a layer are independent. This assumption does not hold in the            4 MECHANICS OF LOGIC SHRINKAGE
+context of LUT input pruning; input interdependence exists due           4.1 LUT Input Salience
+to the configuration bits of each 𝐾-LUT since these are shared
+between each of its 𝐾 inputs. We introduce a pruning strategy that       The activation gradient-based salience criteria commonly used with
+solves this problem, formulate it such that it is ideally suited to      standard neural networks are not directly applicable to netlist prun-
+GPU acceleration and use it to generate area-efficient netlists.         ing due to the interdependence of LUT inputs. However, their fun-
+                                                                         damental concept—gauging an activation’s importance by the im-
+                                                                         pact on the network’s outputs with respect to a change in that
+2.3    Neural Architecture Search                                        activation—remains relevant, thus we adopt it for the purpose of
+Neural architecture search (NAS) automates the process of DNN de-        establishing LUT input salience.
+sign. In many NAS works, candidate functions are placed in parallel          Consider a 𝐾-binary-input LUT with truth table entries encoded
+to form “supernets”, after the training of which only those found        as {0, 1} → {−1, 1}. Each entry represents the output with respect
+to be of highest salience are retained. The granularity of functions     to a unique combination of inputs; changing one or more input val-
+that compose supernets varies. In DARTS, selections are made be-         ues will alter the selection of LUT entry used as output. We define a
+tween small convolutional layers, with around 10 of these available      particular LUT input’s salience to be the sum of such changes across
+to choose from in each instance [8]. Candidate function outputs          all combinations of the remaining inputs. If the flipping of a given
+are scaled by trainable scaling factors before they are accumulated,     input never leads to a change in LUT output, that input can clearly
+making the search space continuous and therefore differentiable.         be removed without having any impact on the functionality of the
+The scaling factors capture function salience, and these are used        network. Such an input therefore has zero salience. If toggling an
+post-training to determine the makeup of the final network. Works        input sometimes—but rarely—results in output change, we consider
+including DARTS have been shown to produce high-performance              that input to be of low salience, while the opposite holds for an
+architectures orders of magnitude more quickly than their non-           input whose toggling often causes the LUT’s output to change.
+differentiable counterparts, including those using reinforcement             LUTNet-style Lagrangian interpolation, which we introduced
+learning [23] and evolution [14]. The authors of AtomNAS proposed        to make LUTs differentiable [20], presents us with an opportunity
+finer-grained search, decomposing convolutions into combinations         to more precisely quantify LUT input salience. Since LUT entries
+in this scenario are real-valued, output changes are typically less                      Table 1: An example 2-LUT truth table with real-valued en-
+coarse than when operating in the binary domain.                                         tries, in this case representing an AND gate. Δ𝑥𝑖 captures the
+   To exemplify our approach, Table 1 contains possible real-valued                      change in LUT output with respect to a change in input 𝑥𝑖 .
+LUT entries 𝒄ˆ of a 2-LUT, where 𝑥 1 and 𝑥 2 are its inputs. The LUT’s
+entries will be binarized prior to synthesis; once this is done, this                                                𝑥1
+LUT will function as an AND gate.                                                                                           -1        1       Δ𝑥 1
+                                                                                                               𝑥2
+   In Table 1, the salience of input 𝑥 1 , 𝑠 1 , is defined as the total
+                                                                                                                 -1        -0.90     -0.01    0.89
+disturbance to the LUT output across both 𝑥 2 = 1 and 𝑥 2 = −1
+                                                                                                                  1        -0.85      0.05    0.90
+when 𝑥 1 experiences a change in sign, i.e. the sum of column Δ𝑥 1 .
+                                                                                                                Δ𝑥 2       0.05      0.06
+Similarly, the salience of 𝑥 2 , 𝑠 2 , is defined as the sum of row Δ𝑥 2 .
+In general, we define the salience of 𝐾-LUT input 𝑖 as
+                ∑︁            ∑︁
+       𝑠𝑖 =                                 𝑐ˆ (𝒅 1 ,1,𝒅 2 ) − 𝑐ˆ (𝒅 1 ,−1,𝒅 2 ) . (3)
+                                                                                         𝑐ˆ′(1,−1) = 𝑐ˆ′(1,1) = 0.02. Once 𝒄ˆ ′ is binarized, the 2-LUT performs
+              𝒅 1 ∈ {−1,1}𝑖−1 𝒅 2 ∈ {−1,1}𝐾 −𝑖
+                                                                                         the single-input function 𝑦 = 𝑥 1 , i.e. it is transformed into a wire.
+    From Table 1, since 𝑠 1 > 𝑠 2 , we can conclude that toggles of input
+𝑥 1 lead to greater impact on the LUT output than toggles of 𝑥 2 . 𝑥 2
+is therefore less important than 𝑥 1 and so should be prioritized for
+                                                                                         4.3    Pruning at Scale
+disconnection. Once the less-salient inputs of a network’s LUTs                          While pruning when 𝐾 = 2, as exemplified in (4) and (5), is straight-
+have been identified, we can turn to their removal.                                      forward, the complexity of these operations increases exponentially
+    We experimented with other candidate salience criteria—including                     with 𝐾. Logic shrinkage of one 𝐾-LUT involves the transformation
+weight gradient- [7] and Taylor expansion-based [11] methods—                            of 2𝐾 parameters, and the assignments are unique for each of the
+                                                                                         Í𝐾 𝐾         𝐾
+                                                                                           𝑖=1 𝑖 = 2 − 1 possible LUT input combinations. This com-
+before settling on the aforedescribed approach. While these were
+shown to work well for conventional DNN node pruning, we did                             plexity further scales with the number of LUTs being trained. To
+not observe positive results in their use for LUT input removal.                         ensure scalability, the implementation of our pruning method must
+                                                                                         therefore take advantage of the high-performance linear algebraic
+                                                                                         capabilities of modern GPUs and DNN training frameworks.
+4.2     Pruning
+                                                                                            We implement functions such as (4) and (5) as matrix-vector
+In a similar vein to the establishment of salience, LUT input pruning
+                                                                                         multiplications 𝒄ˆ ′ = 𝑼 𝒄ˆ with a transformation matrix 𝑼 ∈ R2 ×2 .
+                                                                                                                                                         𝐾  𝐾
+also requires a nonstandard approach. With a conventional neural                                                                                     (𝑛)
+network node, an activation can be removed by setting its corre-                         Continuing with those examples, the removal of input 𝑥˜ 1 in (4)
+sponding weight to zero. The removal of an input from a 𝐾-LUT,                                           (𝑛)
+                                                                                         and of input 𝑥˜ 2     in (5) are performed as
+on the other hand, requires the manipulation of all of the 2𝐾 𝒄ˆ
+                                                                                                       𝑐ˆ′
+parameters that define the contents of the LUT.                                                       © (−1,−1)         1        1   0    0 𝑐ˆ (−1,−1)
+                                                                                                      ­ 𝑐ˆ′(−1,1) ® 1 ©1
+                                                                                                                  ª                           ©           ª
+     Here we demonstrate the process of removing LUT inputs us-                                                   ®= ­           1   0    0ª® ­ 𝑐ˆ (−1,1) ®
+                                                                                                      ­ ′                                     ­             ,
+ing the 2-LUT in (2) as an example. In order to remove input                                          ­ 𝑐ˆ
+                                                                                                      ­ (1,−1) ® 2 0
+                                                                                                                  ®   ­          0   1    1 ­ 𝑐ˆ (1,−1) ®®
+                                                                                                                                            ®
+   (𝑛)
+𝑥˜ 1 , the LUT mask 𝒄ˆ should be transformed into 𝒄ˆ ′ such that                                            ′
+                                                                                                      « 𝑐ˆ (1,1) ¬
+                                                                                                                      «0         0   1    1¬ « 𝑐ˆ (1,1) ¬
+𝑐ˆ (−1,−1) = 𝑐ˆ′(1,−1) and 𝑐ˆ′(−1,1) = 𝑐ˆ′(1,1) . Countless functions can be
+  ′
+                                                                                                                                 1 2×2
+used to achieve this. Of them, we chose the computationally cheap-                                                  i.e. 𝑼 1 =     𝑰   ⊗ 12×2
+                                                                                                                                 2
+est: assignment using the means of their pre-shrinkage values. The                       and
+                           (𝑛)
+removal of input 𝑥˜ 1 is thus achieved by performing                                                   𝑐ˆ′
+                                                                                                      © (−1,−1)         1        0   1    0 𝑐ˆ (−1,−1)
+                                                                                                      ­ 𝑐ˆ′(−1,1) ® 1 ©0
+                                                                                                                ª
+                      𝑐ˆ′(−1,−1) = 1/2 𝑐ˆ (−1,−1) + 𝑐ˆ (1,−1)
+                                                                                                                                              ©           ª
+                                                                                                                  ®= ­           1   0    1ª® ­ 𝑐ˆ (−1,1) ®
+                                                                                                      ­ ′                                     ­             ,
+                                                                                                    ­ 𝑐ˆ
+                                                                                                      ­ (1,−1) ® 2 1
+                                                                                                                  ®   ­          0   1    0® ­ 𝑐ˆ (1,−1) ®®
+                         𝑐ˆ′(−1,1) = 1/2 𝑐ˆ (−1,1) + 𝑐ˆ (1,1)                                            𝑐ˆ ′         «0         1   0    1¬ « 𝑐ˆ (1,1) ¬
+                                                                        (4)                         « (1,1) ¬
+                         𝑐ˆ′(1,−1) = 1/2 𝑐ˆ (−1,−1) + 𝑐ˆ (1,−1)                                                           1 2×2
+                                                                                                                    i.e. 𝑼 2 =
+                                                                                                                            1    ⊗ 𝑰 2×2,
+                                                                                                                        2
+                            𝑐ˆ′(1,1) = 1/2 𝑐ˆ (−1,1) + 𝑐ˆ (1,1)                          respectively, where ⊗ is the Kronecker product and use of 𝑼 𝑖 causes
+                                                                                         the removal of LUT input 𝑖.
+                                                 (𝑛)
+Similarly, the removal of LUT input 𝑥˜ 2 is achieved as                                     The removal of a single input can be conceptualized as the merg-
+                                                                                       ing of LUT parameter pairs followed by the forking of their means
+                 𝑐ˆ′(−1,−1) = 1/2 𝑐ˆ (−1,−1) + 𝑐ˆ (−1,1)                                 back to their original locations. This is achieved by 12×2 in the
+                                                                                       aforementioned examples. The Kronecker product with the identity
+                    𝑐ˆ′(−1,1) = 1/2 𝑐ˆ (−1,−1) + 𝑐ˆ (−1,1)                               matrix permutes the merges and forks as required. In general,
+                                                                                (5)                         1 𝐾 −𝑖 𝐾 −𝑖
+                    𝑐ˆ′(1,−1) = 1/2 𝑐ˆ (1,−1) + 𝑐ˆ (1,1)                                                𝑼 𝑖 = 𝑰 2 ×2       ⊗ 12×2 ⊗ 𝑰 2 ×2 .
+                                                                                                                                       𝑖−1 𝑖−1
+                                                                                                                                                          (6)
+                                                                                                            2
+                       𝑐ˆ′(1,1) = 1/2 𝑐ˆ (1,−1) + 𝑐ˆ (1,1)                               Where removal of multiple LUT inputs is desired, 𝑼 𝑖 for each input
+                                                                                         𝑖 can simply be multiplied together to form a single transformation
+     Referring back to the 2-LUT example in Table 1, removal of less-                    matrix, 𝑼 , before application.
+salient input 𝑥 2 requires the application of (5) to the LUT mask,                          The construction of 𝑼 , although computationally expensive, is a
+𝒄ˆ . This results in new parameters 𝑐ˆ′(−1,−1) = 𝑐ˆ′(−1,1) = −0.88 and                   one-time process that we have found to never exceed 10 s. During
+Algorithm 1 Logic shrinkage retraining process.                                                                     TensorFlow
+    Inputs:                                                                           Model, dataset,
+                                                                                                                     Training
+                                                                                    activation precision
+       𝐾 ∈ N,                        ⊲ # pre-shrinkage inputs per LUT
+       𝑁˜ ∈ N,                                  ⊲ # pre-shrinkage LUTs
+       𝛿 ∈ [0, 1],                                     ⊲ Target sparsity              Node sparsity 𝜃              Node pruning
+       𝑇 ∈ N,                                   ⊲ # shrinkage iterations
+                                                                                                                  Logic expansion
+       𝑃 ∈ N,                       ⊲ # epochs per shrinkage iteration
+       𝑪ˆ ∈ R2 ×𝑁
+               𝐾   ˜
+                                            ⊲ Pre-shrinkage LUT masks               LUT input sparsity 𝛿          Logic shrinkage
+    Output:
+         ′
+       𝑪ˆ ∈ R2 ×𝑁
+                𝐾    ˜
+                                           ⊲ Post-shrinkage LUT masks                                            Trained network
+ 1: procedure logicShrink
+         ′                                                                                                        LUTNet imple-
+ 2:    𝑪ˆ ← 𝑪ˆ                                                                                                    mentation flow
+ 3:    for 𝑡 ← {1, · · · ,𝑇 } do                                                                           Vivado, LUTNet RTL gnerator
+                                  ′
+                               
+                                                                     ˜ ×𝐾
+ 4:        𝑺 ← getsalience 𝑪ˆ                       ⊲ Per (3); 𝑺 ∈ R𝑁
+                                                                    ≥0
+ 5:        𝒓 ← getRankOrder(vec(𝑺))
+                                                                            Figure 2: Incorporation of logic shrinkage within LUTNet’s
+ 6:        𝛿𝑡 ← 𝛿 × 𝑡/𝑇                                                   fully automated training and FPGA implementation flow.
+                                                       ⊲ 𝑴 ∈ {0, 1}𝑁 ×𝐾
+                                                                     ˜
+ 7:        𝑴 ← vec−1         1 𝒓 <𝛿 𝑁 𝐾
+                                      ˜
+                       ˜    𝑁 ×𝐾            𝑡
+
+            𝑽 ← 0𝑁 ×2 ×2˜   𝐾       𝐾
+ 8:
+                                                                           logic shrinkage transformation matrices 𝑼 are constructed based on
+ 9:         for 𝑛 ← 1, · · · , 𝑁˜ do
+                                                                            𝑴, and the network is retrained with input connections sparsified
+                𝑽 𝑛 ← 𝑰 2 ×2
+                                𝐾       𝐾
+10:                                                                         for 𝑃 epochs. When retraining, we consistently apply all 𝑼 s formed
+11:             for 𝑖 ← {1, · · · , 𝐾 } do                                  in order to ensure that inputs previously severed by logic shrinkage
+12:                 if 𝑚𝑛𝑖 = 1 then                                         remain so from then on. The topology of the portion of the network
+                        𝑽 𝑛 ← 𝑽 𝑛 𝑼 𝑖                          2𝐾 ×2𝐾
+                                            ⊲ Per (6); 𝑽 𝑛 ∈ R
+13:                                                                         not subject to logic shrinkage is preserved throughout this process,
+              ′               ′                                             but its parameters remain trainable.
+14:         𝑪ˆ ← retrain 𝑪ˆ , 𝑽, epochs = 𝑃
+                    ′                                                       5 EVALUATION
+15:     return 𝑪ˆ
+                                                                            5.1 Implementation
+                                                                            For ease of development and evaluation, we engineered logic shrink-
+retraining, logic shrinkage is implemented as one instance of matrix-       age as a bolt-on addition to the existing LUTNet training and hard-
+vector multiplication, which is ideally suited to GPU acceleration.         ware implementation flow [20]. A high-level view of the augmented
+     Although a post-shrinkage LUT mask 𝒄ˆ ′ will always represent a        flow, with the logic shrinkage stage annotated in red, can be found
+simpler function, dependent on fewer inputs, than its predecessor 𝒄ˆ ,      in Figure 2. Now, in addition to the network model, training dataset,
+𝒄ˆ ′ will retain 2𝐾 parameters. While this means that a post-shrinkage      input precision and node pruning level that LUTNet takes as input,
+netlist will contain redundancy, a benefit of this is that such a netlist   the user provides their desired LUT input pruning level as well. The
+will remain compatible with the existing LUTNet implementation              back-end FPGA implementation steps remain unchanged.
+flow. Our experiments revealed that Vivado effectively recognizes              In common with LUTNet, employment of logic shrinkage neces-
+and removes this redundancy during synthesis with no noticeable             sitates no FPGA knowledge. Parameterized Keras layers and C++
+overhead. Representation of sparse input connections in a dense             templates are provided for training and implementation, respec-
+format, as we propose, also simplifies our training software.               tively, enabling low-effort construction of dataflow DNN engines.
+
+4.4    Iterative Pruning                                                    5.2    Benchmarks
+The authors of many network pruning works, including Han et                 We evaluated our approach using the DNN model and dataset com-
+al. [4] and See et al. [16], proposed pruning across multiple iter-         binations detailed in Table 2. Hardware implementations for all
+ations, with each including a post-pruning retraining phase. In             datasets other than ImageNet targeted the Xilinx Kintex UltraScale
+keeping with this approach, we separate our LUT input pruning               XCKU115. For ImageNet, we targeted the largest FPGA available
+process into multiple iterations, each greedier than the last, with         to us: the Virtex UltraScale+ XCVU9P. All implementations met
+retraining following each. In early experiments, we confirmed that          timing at 200 MHz. Our primary comparison point was LUTNet,
+this approach outperforms one-shot pruning, and found that 𝑇 = 3            trained as we described in its original publication [20]. Where pos-
+iterations with 𝑃 = 20 retraining epochs following each performed           sible, we also maintained the BNN baseline, ReBNet [3], used as
+favorably. As exemplified in Figure 3, this setup results in training       the starting point for LUTNet’s logic expansion, and considered its
+stability being reached quickly in each iteration.                          test accuracy to be a performance floor.
+   Algorithm 1 details the iterative logic shrinkage training process.         For fairness of comparison to vanilla LUTNet (and ReBNet), we
+In each of the 𝑇 total iterations, salience scores of all LUT inputs in     used identical experimental settings to those employed for its eval-
+the subset of the network subject to logic shrinkage are evaluated          uation with MNIST, SVHN and CIFAR-10 [20]. Implementations for
+using (3) and then ranked. The input sparsity for iteration 𝑡, 𝛿𝑡 ,         these datasets included all layers: those selected for logic expan-
+increases with 𝑡 until the target sparsity 𝛿 has been reached. Binary       sion (and subsequent shrinkage) were unrolled, with the remainder
+mask 𝑴 indicates the low-salience LUT inputs to be pruned. Finally,         left identical to the BNN starting point. For ImageNet, our design
+Table 2: Network architectures for evaluated benchmarks. Conv𝑥, 𝑦, 𝑧 denotes a convolutional layer with 𝑥 outputs, kernel size
+𝑦 ×𝑦 and stride 𝑧. FConn𝑥 is a fully connected layer with 𝑥 outputs. MaxPool𝑥, 𝑦 is an 𝑥 × 𝑥 maximum-pooling layer with stride
+𝑦, and BatchNorm and SoftMax are batch normalization and normalized exponential layers, respectively. ResBlk𝑥, 𝑦, 𝑧 denotes
+a residual block with two Conv𝑥, 𝑦, 𝑧 layers, each followed by a BatchNorm. Layers in bold were unrolled and targeted for logic
+expansion (and shrinkage). For ImageNet, the residual block in bold had its first convolutional layer unrolled and targeted.
+
+                                   Dataset           Model                                                      Network architecture
+                                                                     FConn256 , BatchNorm, FConn256 , BatchNorm, FConn256 , BatchNorm, FConn256 , BatchNorm,
+                                  MNIST [6]         LFC [19]
+                                                                                                 FConn10 , BatchNorm, SoftMax
+                                                                   Conv64, 3, 1 , BatchNorm, Conv64, 3, 1 , BatchNorm, MaxPool2, 2 , Conv128, 3, 1 , BatchNorm, Conv128, 3, 1 ,
+ SVHN [13] &
+                                                    CNV [19]       BatchNorm, MaxPool2, 2 , Conv256, 3, 1 , BatchNorm, Conv256, 3, 1 , BatchNorm, FConn512 , BatchNorm,
+ CIFAR-10 [5]
+                                                                                           FConn512 , BatchNorm, FConn10 , BatchNorm, SoftMax
+                                                                      Conv64, 7, 2 , BatchNorm, MaxPool3, 2 , ResBlk64, 3, 1 , ResBlk64, 3, 1 , ResBlk128, 3, 2 , ResBlk128, 3, 2 ,
+ ImageNet [2]                                  Bi-Real-18 [9]
+                                                                             ResBlk256, 3, 2 , ResBlk256, 3, 2 , ResBlk512, 3, 2 , ResBlk512, 3, 2 , FConn10 , SoftMax
+
+
+                                   40                                                                        5.3     Training Specifics
+                                                               (a) LUTNet                                    5.3.1 Small-Scale Datasets. For our experiments with MNIST [6],
+                                   30                                                                        SVHN [13] and CIFAR-10, pretrained ReBNet BNNs were first node-
+                                                                                                             pruned and logic-expanded following the LUTNet approach (de-
+                                                                                                             scribed in Section 3) before being logic-shrunk (Section 4). We
+                                   20
+  Top-1 training error rate (%)
+
+
+
+
+                                                                                                             inserted four new retraining phases between the post-node prun-
+                                                                                                             ing (     ) and post-logic expansion (      ) phases performed for
+                                   10                                                                        LUTNet shown in Figure 3a. These are reflected in Figure 3b. After
+                                                                                                             logic expansion, we performed 50 epochs of retraining with high-
+                                                                                                             precision forward propagation (         ), with a further 20 (     )
+                                    0
+                                   40                                                                        performed following each of three logic shrinkage iterations. Fi-
+                                                                                                             nally, 200 epochs with binarized forward propagation (       ) were
+                                                         (b) Logic-shrunk                                    performed, matching the final phase of LUTNet training. We chose
+                                   30                                                                        these numbers of epochs and logic-shrinkage iterations since, as ex-
+                                                                                                             emplified in Figure 3, training accuracy saturation was achieved at
+                                   20                                                                        or before the end of each phase. All training phases were executed
+                                                                                                             in TensorFlow and accelerated using Nvidia RTX 3090 GPUs.
+
+                                   10                                                                        5.3.2 ImageNet. We also experimented with the ImageNet dataset.
+                                                                                                             For this task, we prepared a pretrained Bi-Real Net model [9], Bi-
+                                                                                                             Real-18, as our starting point, and then performed the retraining
+                                    0                                                                        process outlined in Section 5.3.1. Here, we ran post-logic expansion
+                                        0     100      200        300       400      500       600
+                                                                                                             retraining for 32 epochs (rather than 50), post-logic shrinkage re-
+                                                                 Epoch                                       training for eight epochs per iteration (rather than 20) and final,
+                                                                                                             binarized retraining for 64 epochs (rather than 200). These numbers
+Figure 3: Training error for CNV classifying CIFAR-10 using                                                  were again chosen due to our observance of accuracy stability.
+LUTNet (a) and logic-shrunk (b) architectures, during initial
+training (     ), post-node pruning retraining (      ), post-                                               5.4     Area Efficiency
+logic expansion retraining (      ) and post-logic shrinkage                                                 In line with the prior FPGA-tailored DNN works detailed in Sec-
+retraining (      ). Phases with binarized forward propaga-                                                  tion 2.1, our primary objective was to maximize the area efficiency
+tion are denoted with solid lines; those with high-precision                                                 of our implementations. We define this as the number of device
+                                                                                                             LUTs required to construct a network able to achieve a particular
+(float32) forward propagation are shown dashed. Annota-
+                                                                                                             test accuracy for a given dataset while operating at a given classifi-
+tions ( ) mark epochs at which logic shrinkage was applied.                                                  cation rate. In all of our experiments, throughput remained fixed,
+                                                                                                             thus we need only consider area vs accuracy.
+                                                                                                             5.4.1 Pruning Sparsity Tuning. We began by seeking to understand
+                                                                                                             the interplay between the sparsity afforded to us through BNN
+                                                                                                             node sparsification (by tuning 𝜃 ) and LUT input pruning (𝛿). To this
+                                                                                                             end, Figure 4 shows the achieved whole-network area vs top-1 test
+                                                                                                             accuracy for LUTNet and logic-shrunk implementations of the CNV
+encompassed the target layer only due to the complexity of imple-                                            network trained to classify the CIFAR-10 dataset. Each point marks
+menting the remaining layers. In all cases, layers selected for logic                                        the mean of five differently seeded training runs, with an error
+expansion and shrinkage are marked in bold in Table 2.                                                       bar indicating its range. For reference, the mean test error rate of
+                                        20
+                                                                 (a) 𝐾 = 2                                                       (b) 𝐾 = 4
+                                        19
+                                                                                                                                                    ReBNet
+                                                                                                                                                    LUTNet
+                                        18                                                                                                          Logic-shrunk
+
+
+                                        17
+
+                                        16
+            Top-1 test error rate (%)
+
+
+
+
+                                                                                                                                              1.54×
+                                        15                               1.34×
+
+                                             1         1.5         2                 2.5           3     1           1.5           2          2.5            3
+                                        20
+                                                                 (c) 𝐾 = 5                                            (d) Combined Pareto frontiers
+                                        19
+
+                                        18
+
+                                        17
+
+                                        16
+                                                                             ≥ 1.76×
+                                        15
+
+                                             1   1.5         2     2.5           3          3.5        4 1           1.5            2           2.5              3
+                                                                                           Area occupancy (LUTs) · 105
+
+Figure 4: Area-accuracy tradeoff for LUTNet (           ) and logic-shrunk (           ) implementations of the CNV network
+classifying the CIFAR-10 dataset with (initial) LUT size 𝐾 = 2 (a), 4 (b) and 5 (c). Each color/shape reflects a distinct node
+sparsity 𝜃 . Along a given curve, each logic-shrunk point is representative of a different LUT input sparsity 𝛿. The reference
+accuracy—that for unpruned ReBNet—is annotated on each 𝑦-axis ( ).
+
+
+ReBNet without pruning—again averaged over five training runs—is                                        begin to see the error rate rise. Also notice that, in some cases, 𝐾-
+also shown ( ). Filled markers (          ) reflect results for LUTNet,                                 LUT-based implementations outperform unpruned ReBNet (660196
+split into those with LUT size 𝐾 = 2 (Figure 5a), 4 (5b) and 5 (5c).                                    LUTs) despite occupying as little as a quarter of its area. This speaks
+Each color/shape represents a distinct node sparsity 𝜃 . Unfilled                                       to the increased expressiveness of these architectures over BNNs.
+markers (             ) capture area vs accuracy for logic-shrunk                                          Inspection of Figures 5a and 5b reveals that, in some cases, logic-
+implementations with varying LUT input sparsity 𝛿. Along each                                           shrunk implementations consume more area than the LUTNet ar-
+colored line, implementations all had the same 𝐾 and 𝜃 , varying                                        chitectures they were shrunk from. This is counterintuitive since
+only in 𝛿. Logic-shrunk designs used the respective fixed-𝐾 LUTNet                                      logic shrinkage reduces netlist complexity by severing LUT con-
+architecture as the starting point for logic shrinkage, after which                                     nections; it never adds them. We attribute this effect, which is more
+they contained LUTs up to size 𝐾.                                                                       pronounced in denser networks (higher 𝜃 ) of smaller LUTs (lower
+    By comparing across data points of different shapes/colors, one                                     𝐾), to Vivado’s heuristic-based placement and routing algorithms.
+can clearly observe that the error rate increases as more aggressive                                       These experiments suggest that the performance of logic-shrunk
+node pruning is applied. This trend is consistent across both the                                       networks is more sensitive to the tuning of node sparsity 𝜃 than
+LUTNet and logic-shrunk implementations. Figure 4 also reveals                                          LUT input sparsity 𝛿. Figure 4 contains design points with 𝜃 ranging
+relatively consistent area-accuracy tradeoffs exposed through the                                       from 91.0 to 98.0% and 𝛿 in the range 0.0–87.5%. We can see that a
+variance of LUT input sparsity 𝛿 for each combination of 𝐾 and                                          7 pp change in 𝜃 has a larger impact on area-accuracy behavior than
+𝜃 . As 𝛿 increases, connection pruning becomes more aggressive,                                         a change in 𝛿 more than 10× in magnitude. We thus recommend
+pushing data points to the left. The error rate decreases at first due                                  that 𝜃 be fine-tuned with 𝛿 = 0 prior to increasing 𝛿 with fixed 𝜃 .
+to the removal of redundant logic from the netlist. Beyond each                                         We have found 𝛿 = 75% to be a reasonable starting point.
+curve’s inflection point, the pruning becomes too harsh; we thus
+                                                                                                       18                                                      20
+                                            22                           (a) 𝐾 = 2                                               (b) 𝐾 = 4                                         (c) 𝐾 = 5
+                                                                                                                                                               19
+ Top-1 test error rate (%)
+
+
+
+
+                                                                                                                                                                                           LUTNet
+                                            20                                                         17                                                                                  Logic-shrunk
+                                                                                                                                                               18
+
+                                            18                                                                                                                 17
+                                                                                                       16
+                                                                                                                                                               16
+                                            16
+
+                                                                                                       15                                                      15
+                                            14
+                                                           1   1.5           2       2.5           3        1             1.5      2         2.5       3            1          2               3          4
+                                                                                                                        Area occupancy (LUTs) · 105
+
+Figure 5: Pareto-optimal frontiers of the LUTNet ( ) and logic-shrunk ( ) data points from Figure 4, with LUTNet (           ) fron-
+tiers shown alongside those for logic-shrunk implementations with (initial) LUT size 𝐾 = 2 (a,         ), 4 (b,   ) and 5 (c,      ).
+Pruned ReBNet data (        ) are also present. All frontiers are overlaid in (d). Arrows indicate the area decrease between the
+best-performing LUTNet and logic-shrunk implementations with accuracy bounded within ±0.3 pp of unpruned ReBNet’s ( ).
+
+
+                                                                                                                                       in the savings marked by dashed lines in Figure 5 are featured. As
+                             Area occupancy (LUTs) · 105
+
+
+
+
+                                                           4
+                                                                                                                                       expected, the area of the logic-shrunk designs is relatively stable.
+                                                                                                                                          In Figure 4d, we overlay the frontiers across all 𝐾 taken from
+                                                           3
+                                                                                                                1.76×
+
+
+
+
+                                                                                                                                       Figures 4a–4c. The LUTNet frontier (         ) in Figure 4d captures
+                                                                     1.34×
+
+
+
+
+                                                                                           1.54×
+
+
+
+
+                                                                                                                                       all Pareto-optimal LUTNet points from the preceding subfigures.
+                                                                                                                                       In comparison to that for pruned ReBNet (            ), its placement
+                                                           2
+                                                                                                                                       demonstrates the significant area efficiency gain when moving
+                                                                                                                                       from XNOR- to LUT-based networks for deployment on FPGAs.
+                                                           1                                                                           However, with logic shrinkage, we go further: all three logic-shrunk
+                                                                                                                                       frontiers reflect improvement over LUTNet, with that using 𝐾 = 4
+                                                                                                                                       as the starting point (     ) performing the most favorably. While
+                                                           0                                                                           logic-shrunk implementations with initial 𝐾 = 5 exhibit the greatest
+                                                                𝐾 =2                 𝐾 =4              𝐾 =5                            area savings over LUTNet, those with 𝐾 = 4 have the best area-
+                                                                                                                                       accuracy tradeoff. The superiority of designs with initial 𝐾 = 4 can
+Figure 6: Post-implementation LUT requirements of the                                                                                  be attributed to the presence of 5-LUTs within those logic-shrunk
+best-performing LUTNet ( ) and logic-shrunk ( ) imple-                                                                                 from a netlist with 𝐾 = 5. The LUTs physically present in the target
+mentations from Figure 4 with accuracy ±0.3 pp from that                                                                               device are 6-LUTs, each capable of implementing either a single six-
+of unpruned ReBNet. Annotations indicate LUT decreases.                                                                                input function or two 𝑘-input functions with at least five (for 𝑘 = 5),
+                                                                                                                                       three (𝑘 = 4) or one (𝑘 = 3) shared inputs. There is less opportunity
+                                                                                                                                       for packing of pairs of 5-LUTs than with LUTs taking four inputs
+                                                                                                                                       or fewer, hence the lower area efficiency of designs logic-shrunk
+                                                                                                                                       from the starting point with 𝐾 = 5. We thus recommend 𝐾 = 4 as
+5.4.2 Pareto-Optimality Analysis. Figures 4a–4c feature the data                                                                       the starting point for exploration with new benchmarks.
+points taken from Figures 5a–5c with the addition of Pareto-optimal
+frontiers for the LUTNet (        ) and logic-shrunk (       ) imple-                                                                  5.4.3 Comparison to Random Pruning. To verify that logic shrink-
+                                                                                                                                       age is an efficient sparsification method, we compared it against ran-
+mentations with identical (initial) LUT size 𝐾. For reference, points
+                                                                                                                                       dom LUT input pruning as a sanity check. The process for this was
+for the pruned ReBNet implementations used as starting points
+                                                                                                                                       identical to that for logic shrinkage, but LUT inputs were removed
+for logic expansion are also included (          ). From these plots,
+                                                                                                                                       at random. Our results for this set of experiments are shown in
+we can quickly establish that logic shrinkage facilitates a signifi-
+                                                                                                                                       Figure 7. As evidenced by their Pareto fronts, logic-shrunk (        )
+cant area improvement—savings of up to 1.76× while remaining
+                                                                                                                                       implementations consistently outperformed those with random
+bounded within ±0.3 pp of the unpruned ReBNet accuracy—over
+                                                                                                                                       pruning (          ), the former achieving a 1.50× area saving vs the
+LUTNet. As 𝐾 increases, the area gap between LUTNet and logic-
+                                                                                                                                       latter at the unpruned ReBNet accuracy ( ).
+shrunk designs increases, indicating that netlists of fixed-𝐾-LUTs
+with higher 𝐾 are more redundant. Since logic shrinkage removes                                                                        5.4.4 LUT Distribution. In order to better understand the source
+this redundancy, we would expect implementations with differing                                                                        of our area savings, we inspected the post-shrinkage distribution of
+initial 𝐾 reaching comparable accuracy to be similar in size. We                                                                       LUT sizes 𝐾𝑛′ for each LUT 𝑛 in both pre-and post-synthesis netlists.
+explore this hypothesis in Figure 6, in which the pairs of Pareto-                                                                     To facilitate our investigation, we disabled design hierarchy opti-
+optimal LUTNet and logic-shrunk implementations that resulted                                                                          mization in Vivado, preventing the synthesis engine from flattening
+Table 3: Pre-and post-synthesis LUT size distributions for the LUTNet ( ) and logic-shrunk ( ) implementations with (initial)
+LUT size 𝐾 = 4 and node sparsity 𝜃 = 94% reported in Figure 5b. Shaded cells mark the post-synthesis LUT size in the majority.
+
+
+                                        LUT input         Top-1 test        Σ LUTs                   4-LUTs            3-LUTs             2-LUTs            1-LUTs
+                                       sparsity 𝛿 (%)   error rate (%)    Pre         Post      Pre      Post       Pre      Post      Pre      Post      Pre      Post
+                                            0.0             15.89        70 778       53 430   70 778    49 541         0    3654          0      233        0         2
+                                           25.0             15.49        70 778       40 209   29 758    24 405    20 908   13 629    10 466     1852    9646        323
+                                           50.0             15.18        70 778       21 451    2642      2293     18 130   12 289    26 592     6375   23 414       494
+                                           75.0             15.26        62 518        3212         0         0       998      816     6264      1708   55 256       688
+                                           87.5             16.00        35 262          945        0         0         6        2       116       32   35 140       911
+
+
+                              20                                                                              with reference back to Figure 4, that equally sparse designs per-
+                                                                          Randomly pruned                     form better under logic shrinkage than when constructed using the
+                                                                          Logic-shrunk                        vanilla LUTNet flow. For the same 𝜃 , logic shrinkage with initial
+                              19
+                                                                                                              𝐾 = 4 and 𝛿 = 0.5 generates a netlist with the same number of total
+  Top-1 test error rate (%)
+
+
+
+
+                                                                                                              LUT inputs as a LUTNet design with 𝐾 = 2. However, the logic-
+                              18                                                                              shrunk implementation has an error rate of 15.18% (Table 3): lower
+                                                                                                              than all LUTNet designs with 𝐾 = 2 (Figure 4). It is thus evident
+                                                                                                              that selectively shrinking to a smaller implementation from a larger
+                              17                                                                              one through consideration of LUT input salience is preferable to
+                                                                                                              the creation of an equally sized architecture from scratch.
+                                                                                                                 Secondly, there are large gaps between pre-and post-synthesis
+                              16
+                                                                                                              LUT counts, with this phenomenon becoming more pronounced
+                                                                             1.50×                            as 𝛿 increases. This is attributable to the logic optimization central
+                              15                                                                              to synthesis, opportunities for which increase as LUT size falls.
+                                                                                                              The effects of optimization are particularly marked for 1-LUTs, the
+                                   1              1.5               2           2.5              3            majority of which were optimized away. Three of the four possible
+                                                                                                              functions performable by a 1-LUT (𝑦 = 0, 𝑦 = 1, 𝑦 = 𝑥) are free
+                                                   Area occupancy (LUTs) · 105                                to implement. Only 𝑦 = 𝑥 requires device resources, but in most
+                                                                                                              cases can be absorbed by the downstream logic. Consequently,
+Figure 7: Area-accuracy tradeoff for randomly pruned ( )                                                      we see increasing LUT removal as the average LUT size decreases.
+and logic-shrunk ( ) CNV implementations trained to clas-                                                     Overall, we can conclude that logic shrinkage successfully promotes
+sify CIFAR-10 with initial LUT size 𝐾 = 4. Each point re-                                                     sparsity in such a way as to suit the optimizations performed during
+flects a distinct LUT input sparsity 𝛿. Pareto frontiers for                                                  synthesis, resulting in highly area-efficient implementations.
+logic-shrunk (     ) and randomly pruned (      ) designs are
+overlaid for comparison. The annotated arrow indicates the
+area saving between the best-performing implementations
+with accuracy ±0.3 pp from unpruned ReBNet’s ( ).
+                                                                                                              5.4.5 Other Benchmarks. We also benchmarked logic shrinkage
+                                                                                                              using other popular datasets and models: MNIST (with LFC), SVHN
+                                                                                                              (with CNV) and ImageNet (with Bi-Real-18). Table 4 shows the post-
+across modules. Table 3 shows the breakdown in LUT sizes across                                               synthesis and post-implementation LUT requirements of each of
+the implementations shown in Figure 4 with (initial) LUT size 𝐾 = 4                                           these model-dataset combinations when implemented with LUTNet
+and node sparsity 𝜃 = 94.0% (       ) as an example. The implemen-                                            and logic-shrunk architectures with (initial) LUT size 𝐾 = 4. The
+tation with LUT input sparsity 𝛿 = 0 is the LUTNet design; all                                                same layers for all pairs of designs were unrolled and pruned, with
+of those with 𝛿 > 0 were logic-shrunk from that starting point.                                               the node sparsity (and LUT input sparsity) tuned in an effort to
+Pre-synthesis netlists were those generated as output from the                                                keep their accuracy as close as possible.
+logic shrinkage (or vanilla LUTNet) toolflow, while post-synthesis                                               For CNV classifying CIFAR-10, our use of logic shrinkage saw
+netlists were extracted from Vivado before implementation.                                                    an area reduction of 1.54×. With the smaller datasets, the gains
+   Two key features are apparent from the data in Table 3. Firstly,                                           realized via logic shrinkage were less pronounced. The SVHN-CNV
+there is a downward (towards high sparsity) and rightward (small                                              and MNIST-LFC combinations are more tolerant of sparsity, thus
+LUTs) shift in LUT counts. Diminishing returns are seen when in-                                              the majority of nodes in these networks were able to be removed
+creasing 𝐾 in LUTNet architectures [20], indicating that the inputs                                           prior to logic expansion. This left relatively little room for further
+added with higher 𝐾 tend to be of decreasing value. These are gen-                                            improvement by logic shrinkage. Despite this, we still achieved area
+erally severed first, making it increasingly unlikely that all inputs                                         reductions of around 10% for these simpler tasks. For ImageNet on
+of large LUTs will remain unpruned as 𝛿 rises. As a result, we see                                            Bi-Real-18, the LUTNet layer was too large to fit our target FPGA,
+that larger LUTs are usually reduced in size before smaller ones,                                             the XCVU9P (1182240 LUTs). Logic shrinkage with node and LUT
+giving rise to the reduction in majority LUT size with increasing 𝛿                                           input sparsity of 30% and 75%, respectively, saw its post-synthesis
+highlighted with shading. We can also infer from these data, along                                            area reduced by 2.67×, thus leading to success in implementation.
+Table 4: Top-1 test error rate and area—post-synthesis and post-implementation—for LUTNet and logic-shrunk designs with
+various models classifying various datasets. (Initial) LUT size 𝐾 was 4 in all cases.
+
+
+                                   Dataset                                   Node sparsity            LUT input                    Error rate                   Area (post-synth.)     Area (post-impl.)
+                                                      Architecture
+                                  (network)                                     𝜃 (%)                sparsity 𝛿 (%)             %                      Δ (pp)    LUTs        Δ (× ↓)   LUTs      Δ (× ↓)
+                                    MNIST               LUTNet                   99.9                     –               2.13                           –        62 919       –        58 192     –
+                                    (LFC)             Logic-shrunk               90.0                    75.0             2.53                          0.40      63 928      0.98      54 647    1.06
+                                    SVHN                LUTNet                   95.0                     –               3.80   –                               201 644       –       154 814     –
+                                    (CNV)             Logic-shrunk               98.0                    75.0             3.75 −0.05                             179 236      1.13     137 610    1.13
+                                   CIFAR-10             LUTNet                   91.0                     –           15.42   –                                  339 479       –       291 349     –
+                                    (CNV)             Logic-shrunk               94.0                    75.0         15.26 −0.16                                220 060      1.54     188 765    1.54
+                                   ImageNet       LUTNet                         30.0                     –           45.13                              –      1 840 666      –          –2       –
+                                  (Bi-Real-18)1 Logic-shrunk                     30.0                    75.0         46.60                             1.47      690 357     2.67     665 720     –
+                                  1 Target layer only. Designs for other datasets included all network layers.
+                                  2 Design could not fit onto target device.
+
+
+                                                                                                                                                      1.2
+
+
+                                                                                                                       Δ training time/epoch (× ↑)
+      Power consumption (W)
+
+
+
+
+                              5
+                                                                                             1.44×
+                                              1.14×
+
+
+
+
+                                                                     1.31×
+
+
+
+
+                                                                                                                                                     1.15
+                              4
+
+                              3                                                                                                                       1.1
+                              2
+                                                                                                                                                     1.05
+                              1
+
+                              0                                                                                                                        1
+                                        𝐾 =2                  𝐾 =4                      𝐾 =5                                                                    MNIST       CIFAR-10    SVHN ImageNet
+                                                                                                                                                                (LFC)        (CNV)      (CNV) (Bi-Real-18)
+Figure 8: Post-implementation power consumption esti-
+mates for the LUTNet (        ) and logic-shrunk (     ) de-
+                                                                                                                      Figure 9: Training time increase for the logic-shrunk designs
+signs in Figure 6. Power is broken into static (   ) and dy-
+                                                                                                                      over LUTNet taken from Table 4.
+namic (     ) components. Annotations reflect the decrease
+in total power between each pair of implementations.
+
+                                                                                                                      that pruned inputs remain severed. Thanks to the highly optimized
+5.5                           Energy Efficiency                                                                       linear algebra routines provided by GPUs, the slowdown in training
+We also sought to quantify the energy efficiency impact attributable                                                  speed with logic shrinkage is minor. This is evident in Figure 9, in
+to logic shrinkage. To do so, we obtained power consumption esti-                                                     which we capture per-epoch logic shrinkage overheads.
+mates of both LUTNet and logic-shrunk implementations using the
+Xilinx Power Analyzer (XPA) tool with default settings: vectorless                                                    6                              CONCLUSION
+mode and 12.5% primary input switching probability. The resultant                                                     In this paper, we introduced logic shrinkage: the automated search
+power estimates, for the same designs as captured in Figure 6, are                                                    for, and implementation of, LUT-based neural network inference
+shown in Figure 8. All were obtained post-placement and -routing.                                                     accelerators in which LUT sizes and inputs are learned during train-
+Power consumption is equivalent to energy efficiency here since                                                       ing. We showed our realization of logic shrinkage to be lightweight
+all implementations have identical throughput.                                                                        and to result in the production of netlists that well suit the logic
+    Since dynamic power consumption is directly related to area                                                       optimizations performed by FPGA synthesis tools. We analyzed
+occupancy, Figures 6 and 8 show similar trends. The static power                                                      hundreds of experimental results, finding significant area-accuracy
+remains consistent across all implementations. Overall, it can be                                                     tradeoff improvement over homogeneous LUT-based networks.
+concluded that the significant area reductions of logic shrinkage                                                        The authors of prior NAS works pursued a top-down approach,
+also result in energy efficiency improvements.                                                                        learning an intermediate representation—a network topology—
+                                                                                                                      while leaving its hardware mapping as a separate task. In con-
+5.6                           Training Efficiency                                                                     trast, we propose a bottom-up, hardware-aware alternative: directly
+Logic shrinkage introduces additional matrix-vector multiplications                                                   learning a netlist as the topology, with the flexibility of the target
+for every forward propagation during retraining in order to ensure                                                    platform exposed to the training process. We chose to focus on
+the search for efficient node functions in this work, but in the fu-   REFERENCES
+ture we will extend our scope to other components—accumulators,         [1] Yu Cheng, Duo Wang, Pan Zhou, and Tao Zhang. 2018. Model Compression and
+activation functions, etc.—in order to allow for greater structural         Acceleration for Deep Neural Networks: The Principles, Progress, and Challenges.
+                                                                            IEEE Signal Processing Magazine 35, 1 (2018).
+learning by the training software and to further drive up the area      [2] Jia Deng, Wei Dong, Richard Socher, Jia Li, Kai Li, and Feifei Li. 2009. ImageNet: A
+and energy efficiency of the resulting inference engines.                   Large-scale Hierarchical Image Database. In IEEE Conference on Computer Vision
+                                                                            and Pattern Recognition.
+ACKNOWLEDGMENTS                                                         [3] Mohammad Ghasemzadeh, Mohammad Samragh, and Farinaz Koushanfar. 2018.
+                                                                            ReBNet: Residual Binarized Neural Network. In IEEE International Symposium on
+The authors are grateful for the support of the United Kingdom              Field-Programmable Custom Computing Machines.
+                                                                        [4] Song Han, Jeff Pool, John Tran, and William J. Dally. 2015. Learning Both
+EPSRC (grant numbers EP/S030069/1 and EP/P010040/1).                        Weights and Connections for Efficient Neural Network. In Conference on Neural
+                                                                            Information Processing Systems.
+                                                                        [5] Alex Krizhevsky. 2009. Learning Multiple Layers of Features from Tiny Images.
+                                                                            Master’s thesis. University of Toronto.
+                                                                        [6] Yann LeCun, Léon Bottou, Yoshua Bengio, and Patrick Haffner. 1998. Gradient-
+                                                                            Based Learning Applied to Document Recognition. Proc. IEEE (1998).
+                                                                        [7] Namhoon Lee, Thalaiyasingam Ajanthan, and Philip Torr. 2018. SNIP: Single-Shot
+                                                                            Network Pruning Based on Connection Sensitivity. In International Conference
+                                                                            on Learning Representations.
+                                                                        [8] Hanxiao Liu, Karen Simonyan, and Yiming Yang. 2018. DARTS: Differentiable
+                                                                            Architecture Search. In International Conference on Learning Representations.
+                                                                        [9] Zechun Liu, Baoyuan Wu, Wenhan Luo, Xin Yang, Wei Liu, and Kwang-Ting
+                                                                            Cheng. 2018. Bi-Real Net: Enhancing the Performance of 1-bit CNNs with
+                                                                            Improved Representational Capability and Advanced Training Algorithm. In
+                                                                            European Conference on Computer Vision.
+                                                                       [10] Jieru Mei, Yingwei Li, Xiaochen Lian, Xiaojie Jin, Linjie Yang, Alan Yuille, and
+                                                                            Jianchao Yang. 2019. AtomNAS: Fine-Grained End-to-End Neural Architecture
+                                                                            Search. In International Conference on Learning Representations.
+                                                                       [11] Pavlo Molchanov, Stephen Tyree, Tero Karras, Timo Aila, and Jan Kautz. 2017.
+                                                                            Pruning Convolutional Neural Networks for Resource Efficient Inference. In
+                                                                            International Conference on Learning Representations.
+                                                                       [12] Mahdi Nazemi, Ghasem Pasandi, and Massoud Pedram. 2018. NullaNet: Training
+                                                                            Deep Neural Networks for Reduced-Memory-Access Inference. arXiv preprint
+                                                                            arXiv:1807.08716 (2018).
+                                                                       [13] Yuval Netzer, Tao Wang, Adam Coates, Alessandro Bissacco, Bo Wu, and An-
+                                                                            drew Y. Ng. 2011. Reading Digits in Natural Images with Unsupervised Feature
+                                                                            Learning. In NIPS Workshop on Deep Learning and Unsupervised Feature Learning.
+                                                                       [14] Esteban Real, Alok Aggarwal, Yanping Huang, and Quoc V Le. 2019. Regular-
+                                                                            ized Evolution for Image Classifier Architecture Search. In AAAI Conference on
+                                                                            Artificial Intelligence.
+                                                                       [15] Pengzhen Ren, Yun Xiao, Xiaojun Chang, Po-Yao Huang, Zhihui Li, Xiaojiang
+                                                                            Chen, and Xin Wang. 2021. A Comprehensive Survey of Neural Architecture
+                                                                            Search: Challenges and Solutions. Comput. Surveys 54, 4 (2021).
+                                                                       [16] Abigail See, Minh-Thang Luong, and Christopher D. Manning. 2016. Compression
+                                                                            of Neural Machine Translation Models via Pruning. In SIGNLL Conference on
+                                                                            Computational Natural Language Learning.
+                                                                       [17] Vivienne Sze, Yu-Hsin Chen, Tien-Ju Yang, and Joel S. Emer. 2017. Efficient
+                                                                            Processing of Deep Neural Networks: A Tutorial and Survey. Proc. IEEE 105, 12
+                                                                            (2017).
+                                                                       [18] Yaman Umuroglu, Yash Akhauri, Nicholas J. Fraser, and Michaela Blott. 2020.
+                                                                            LogicNets: Co-Designed Neural Networks and Circuits for Extreme-Throughput
+                                                                            Applications. In International Conference on Field-Programmable Logic and Appli-
+                                                                            cations.
+                                                                       [19] Yaman Umuroglu, Nicholas J. Fraser, Giulio Gambardella, Michaela Blott, Philip
+                                                                            H. W. Leong, Magnus Jahre, and Kees Vissers. 2017. FINN: A Framework for
+                                                                            Fast, Scalable Binarized Neural Network Inference. In ACM/SIGDA International
+                                                                            Symposium on Field-Programmable Gate Arrays.
+                                                                       [20] Erwei Wang, James J. Davis, Peter Y. K. Cheung, and George A. Constantinides.
+                                                                            2019. LUTNet: Rethinking Inference in FPGA Soft Logic. In IEEE International
+                                                                            Symposium on Field-Programmable Custom Computing Machines.
+                                                                       [21] Erwei Wang, James J. Davis, Peter Y. K. Cheung, and George A. Constantinides.
+                                                                            2020. LUTNet: Learning FPGA Configurations for Highly Efficient Neural Net-
+                                                                            work Inference. IEEE Trans. Comput. (2020).
+                                                                       [22] Erwei Wang, James J. Davis, Ruizhe Zhao, Ho-Cheung Ng, Xinyu Niu, Wayne Luk,
+                                                                            Peter Y. K. Cheung, and George A. Constantinides. 2019. Deep Neural Network
+                                                                            Approximation for Custom Hardware: Where We’ve Been, Where We’re Going.
+                                                                            Comput. Surveys 52, 2 (2019).
+                                                                       [23] Barret Zoph, Vijay Vasudevan, Jonathon Shlens, and Quoc V Le. 2018. Learning
+                                                                            Transferable Architectures for Scalable Image Recognition. In IEEE Conference
+                                                                            on Computer Vision and Pattern Recognition.
+

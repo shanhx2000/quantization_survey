@@ -1,0 +1,805 @@
+                                                   M4BRAM: Mixed-Precision Matrix-Matrix
+                                                    Multiplication in FPGA Block RAMs
+                                                                       Yuzong Chen, Jordan Dotzel, Mohamed S. Abdelfattah
+                                                                Department of Electrical and Computer Engineering, Cornell University
+                                                                              {yc2367, dotzel, mohamed}@cornell.edu
+
+
+                                           Abstract—Mixed-precision quantization is a popular approach       (DSP) block to implement the multiply-accumulate (MAC)
+                                        for compressing deep neural networks (DNNs). However, it is          operation, the fundamental primitive in DNN computing. To
+                                        challenging to scale the performance efficiently with mixed-         further increase the peak MAC throughput of FPGAs for accel-
+arXiv:2311.02758v1 [cs.AR] 5 Nov 2023
+
+
+
+
+                                        precision DNNs given the current FPGA architecture and conven-
+                                        tional accelerator dataflows. In this work, we enhance the FPGA’s    erating DNNs, recent works have suggested adding compute-
+                                        capability for accelerating mixed-precision DNNs by proposing        in-memory (CIM) capability inside the FPGA block RAM
+                                        M4BRAM, a novel compute-in-block RAM (BRAM) architecture             (BRAM) [21]–[23]. But these proposals either restrict DNN
+                                        that can compute mixed-precision matrix-matrix multiplication.       weights and activations to have the same precision [23], or
+                                        On the precision side, M4BRAM supports a wide range of mixed-        have limited flexibility in feeding DSPs as a normal BRAM
+                                        precision DNN configurations – the weight precision can be 2/4/8
+                                        bits while the activation precision can vary from 2 to 8 bits. On    [21]–[23]. For example, when the BRAM in [21] and [22] is
+                                        the dataflow side, M4BRAM leverages a novel in-BRAM data             configured to the CIM mode, it can no longer be accessed
+                                        duplication scheme to achieve high hardware utilization. More-       by DSPs. As a result, the available BRAM resources have
+                                        over, during M4BRAM computation, other FPGA resources can            to be partitioned into two groups – one that performs CIM
+                                        seamlessly access its data without the need for a separate buffer.   operations, and the other that feeds data to DSPs. This raises
+                                        Hence, unlike prior compute-in-BRAM proposals, M4BRAM
+                                        can simultaneously perform mixed-precision computation and           questions about the effective performance enhancement in
+                                        maintain full functionality as a memory unit to truly complement     realistic DNN accelerators on FPGAs.
+                                        the existing compute resources on FPGAs. Experiments show that          In this work, we address the above limitations to enhance the
+                                        adding M4BRAM to a tiled DNN accelerator can achieve an              capability of FPGAs for accelerating mixed-precision DNNs
+                                        average speedup of 2.16× across various DNNs on the ImageNet         by proposing a new CIM architecture called M4BRAM, which
+                                        classification task while incurring a negligible accuracy loss of
+                                        < 0.5%. Compared to the same tiled accelerator that employs a        can compute Mixed-precision Matrix-Matrix Multiplication
+                                        prior compute-in-BRAM architecture, M4BRAM delivers 1.43×            in BRAM. Compared to prior compute-in-BRAM proposals,
+                                        higher performance on average across various DNNs.                   M4BRAM has three novel contributions. First, it supports
+                                                                                                             diverse mixed-precision DNNs whose weights can be 2/4/8
+                                                              I. I NTRODUCTION                               bits, and activations can vary from 2 to 8 bits. The MAC
+                                           Deep neural networks (DNNs) have demonstrated remark-             latency/throughput of M4BRAM can efficiently scale with
+                                        able accomplishments in various important fields such as             lower activation/weight precision. Second, M4BRAM only
+                                        computer vision and natural language processing. Unfortu-            occupies one BRAM port during in-memory computing, while
+                                        nately, the scaling of compute performance and storage density       another BRAM port is always available for the DSP to receive
+                                        following Moore’s law has fallen far behind the growth of            data. Therefore, M4BRAM can remain as a memory unit
+                                        DNN model size [1], which necessitates model compression             while performing computation to truly complement the DSP.
+                                        to reduce the storage and computation cost of DNNs. As one of        Third, M4BRAM employs a novel in-BRAM data duplication
+                                        the key compression techniques, quantization has been widely         scheme that exploits DNN computational parallelism through
+                                        explored at both algorithmic [2]–[9] and hardware levels [10]–       both weight-sharing and activation-sharing to achieve high
+                                        [23]. Although uniform low-precision such as binary [2],             hardware utilization.
+                                        ternary [3], and 4-bit [4] quantization can significantly reduce        To demonstrate the flexibility and efficiency of M4BRAM
+                                        the model size and improve the computational throughput,             in accelerating mixed-precision DNNs, we propose a hetero-
+                                        it can lead to a noticeable reduction in model accuracy. To          geneous tiled accelerator with M4BRAM functioning as a bit-
+                                        mitigate such accuracy loss, mixed-precision quantization [6]–       serial engine and the DSP operating as a bit-parallel engine.
+                                        [9], where both weights and activations can have different bit-      The heterogeneous tiled accelerator significantly outperforms
+                                        widths, has emerged as a promising quantization approach.            the baseline tiled accelerator without M4BRAM. Through
+                                           In the meanwhile, FPGAs have become an increasingly               activation quantization, it can deliver an average speedup
+                                        popular accelerator platform for DNNs due to their bit-              of 2.16× across various DNNs while incurring a negligible
+                                        programmability that allows customized precision and data-           accuracy loss of < 0.5% compared to the floating-point model
+                                        path [24]. Indeed, many mixed-precision DNN accelerators             on ImageNet classification. The performance gains further
+                                        based on FPGAs have been proposed [12]–[14], [16], [17].             increase by adopting intra-layer weight quantization. Finally,
+                                        These accelerators mainly rely on the digital signal processing      compared to the heterogeneous accelerator that employs an ex-
+isting compute-in-BRAM architecture, M4BRAM can provide               (a)
+
+
+
+
+                                                                                                                                            (
+                                                                                                                                       W1   A
+                                                                                        (PW +PI) N                                          +
+1.43× higher performance on average across various DNNs.                    UtilDSP =                        W2                             B
+
+
+
+
+                                                                                                                                            (
+                                                                                        (PA,B + PC)                                         ×
+                                                                                                                         I2            I1   C
+                     II. R ELATED W ORKS                                                                                                    =
+                                                                                   W2I2               W2I1        W1I2          W1I1        D
+A. FPGA Acceleration of Mixed-Precision DNNs
+   The FPGA’s bit-level programmability makes it a competi-
+tive acceleration platform for mixed-precision DNNs. Colan-
+gelo et al. [13] assigned two separate precisions to weights
+and activations, respectively, and quantified the effects on
+accuracy, throughput, and FPGA resource utilization. Wang et
+al. [14] and Sun et al. [16] investigated accelerating inter-layer
+and intra-layer mixed-precision DNNs on FPGA, respectively.
+Another recent study, MSD [17], proposed quantizing DNN
+weights using two number representations, which can take ad-
+                                                                             (b)                                          (c)
+vantage of the heterogeneous computing resources on FPGA to
+perform bit-serial and bit-parallel computation simultaneously.      Fig. 1: (a) Packing 4 multiplications onto one DSP. The achievable
+   To efficiently utilize the high-precision DSP multiplier for      packing factor (N) and resulting DSP utilization (U tilDSP ) depend
+                                                                     on weight precision (PW ), activation precision (PI ), and the DSP
+mixed-precision DNNs, these FPGA accelerators commonly               multiplier size (PA,B and PC ), which can vary across different FPGA
+employ DSP-packing [25] to combine multiple low-precision            vendors: (b) Xilinx 25×18-bit and (c) Intel 18×18-bit.
+multiplications into one DSP. Unlike these works based on
+the existing FPGA architecture, our proposed M4BRAM is a                                    III. M OTIVATION
+new BRAM architecture that can complement DSP-packing to             A. DSP-Packing is Sub-Optimal for Mixed-Precision DNNs
+further improve the performance of mixed-precision DNNs.
+                                                                        As described in Section II-A, DSP-packing is widely
+B. Compute-In-Memory for Mixed-Precision DNNs                        adopted in FPGA accelerator design. Fig. 1(a) shows an
+                                                                     example of packing four multiplications between two weights
+   CIM has emerged as a new computing paradigm that                  (W1 and W2 ) and two activations (I1 and I2 ) onto one
+achieves higher performance and energy efficiency than con-          DSP following the method in [25]. In general, the achievable
+ventional Von-Neumann architectures by performing compu-             packing factor and resulting DSP utilization depend on the
+tation closer to the data. Although many CIM variants for            operand precision and the DSP multiplier size, with the latter
+mixed-precision DNNs have been proposed as ASICs [18]–               varying across different FPGA vendors.
+[20], they suffer from limited precision support, such as [20]          Fig. 1(b) and (c) show the DSP utilization of packing mixed-
+that only supports 1-/2-bit DNN inference and [18] that allows       precision multiplications on Xilinx and Intel DSPs, respec-
+arbitrary weight precision but fixed 16-bit activation precision.    tively. The decreasing part in a line reflects a 2× reduction in
+   On the other hand, two recent BRAM-based CIM archi-               the achievable packing factor. First, given the same weight
+tectures, CCB [21] and CoMeFa [22], can compute with any             precision, reducing the activation precision cannot increase
+precision using bit-serial arithmetic. However, during the CIM       MAC throughput in most cases since the packing factor
+mode, their BRAM cannot support double-buffering which is            does not change, although one purpose of quantization is to
+a widely used technique in FPGA accelerators for DNNs [12]–          scale the performance proportionally with reduced activation
+[14], [16], [17]. A later compute-in-BRAM work, BRAMAC               precision [10]. Second, given the same activation precision,
+[23], performs CIM operations in a small dummy BRAM array            reducing the weight precision by 2× also does not change
+that is decoupled from the main BRAM array. It proposes              the packing factor in many cases, although theoretically, a 2×
+two variants, BRAMAC-2SA with two synchronous dummy                  throughput improvement is expected and can be achieved in
+BRAM arrays and BRAMAC-1DA with one double-pumped                    some ASIC accelerators [11]. Based on these observations, it
+dummy BRAM array. In addition, the dummy BRAM array                  is necessary to design new FPGA blocks that can scale the
+is controlled by an embedded finite-state machine (eFSM)             performance with fine-grained quantization to get measurable
+to enable double-buffering. Nevertheless, BRAMAC requires            hardware speedup for diverse mixed-precision DNNs.
+weights and activations to have the same precision in 2-
+/4-/8-bit, limiting its applicability to only uniform-precision      B. CIM Should Complement DSPs
+DNNs. Our proposed M4BRAM extends some concepts from                    To fully exploit the potential of CIM on FPGA, BRAM
+BRAMAC to support variable activation precision from 2 to 8          should remain as a memory unit to feed the DSPs while
+bits with linearly scaled MAC latency. Moreover, M4BRAM              performing CIM operations. Unfortunately, a pure bit-serial
+simplifies interoperability with DSPs and improves hardware          arithmetic approach (similar to CCB [21] and CoMeFa [22])
+utilization through a novel data duplication scheme that can ex-     requires a transposed data layout, where each data word is
+tract DNN computation parallelism from both weight-sharing           stored along the BRAM column as shown in Fig. 2 (a) and
+and activation-sharing.                                              (b), respectively. Hence, when a BRAM block is operating
+                                              (a) CCB                                                     (b) CoMeFa                                              (c) BRAMAC                                                     addrB
+                                                   ...                                                          ...                                                                                                              dataB
+
+
+
+
+                                                                                                                                                                                             Port-B Decoder
+                                                                                                                                                 Port-A Decoder
+                                             operand W1                                                   operand W1
+                                              160 words
+                                                   ...                                                     160 words
+                                                                                                                ...
+                                                                                                                                                                          W1 ...                                                                                 Port-B Read & Write Circuits
+Port-A Decoder #1
+
+                    Port-A Decoder #2
+
+
+                                                                                                                                                                       4-bit word                                                wenB
+
+
+
+
+                                                                   Port-B Decoder
+
+
+
+
+                                                                                                                                Port-B Decoder
+                                                                                    Port-A Decoder
+                                             4-bit word                                                   4-bit word
+                                                   ...                                                          ...                                                       W2 ... ...
+                                              operand I1                                                   operand I1                                                                                                            mode-                              Port-B 4:1 Column Mux
+
+
+
+
+                                                                                                                                                                                                               Input Crossbar
+                                              160 words
+                                                   ...                                                     160 words
+                                                                                                                ...
+                                                                                                                                                                                                                                 sram
+
+
+
+
+                                                                                                                                                                                                                                          Row Decoder A
+
+
+
+
+                                                                                                                                                                                                                                                                                                    Row Decoder B
+                                                                                                                                                                    40b                40b
+                                                 ...                                                           ...                                  I1, I2        W1               W2                                                                                True Dual-Port
+                                              result R                                                      result R
+                                             160 words                                                     160 words                                                    MAC
+                                                 ...                                                           ...                               eFSM                                                                                                               Main BRAM Array
+                                         160b           160b                                          160b           160b                                          W1I1 + W2I2                                                                                   (128-row × 160-column)
+                                        W1         I1           R += W1I1                            W1         I1           R += W1I1
+                                             MAC         160b                                             MAC
+                                                                                                                                                                   Port-A Bus
+                                                                                                                      160b
+                                                                                                                                                                   Port-B Bus                                                     addrA                             Port-A 4:1 Column Mux
+
+
+
+
+                                                                                                                                                                                                                                                                                                                         Output Crossbar
+Fig. 2: Top-level dataflow of (a) CCB, (b) CoMeFa, (c) BRAMAC.                                                                                                                                                                         wenA
+                                                                                                                                                                                                                                                                 Port-A Read & Write Circuits
+The data word is assumed to be 4-bit.                                                                                                                                                                                                  dataA
+
+
+
+
+                                                                                                                                                                                                                                                                                                                    MO
+                                                                                                                                                                                                                                         addrDP
+                                                                                                                                                                                                                                eFSM                                 Duplica�on Shuﬄer
+in the CIM mode, a DSP can no longer access its data,
+                                                                                                                                                                                                              Pw                                          W1,2      W3,4       W5,6       W7,8
+therefore requiring a separate BRAM block configured as
+normal memory to feed the DSP. This can be wasteful and                                                                                                                                                                            DP-sram                  BPE-1      BPE-2      BPE-3     BPE-4
+inefficient, especially when the data within the BRAM can                                                                                                                                                                                                 I1,2       I3,4      I5,6       I7,8
+be reused by more than one type of processing element as in
+heterogeneous DNN accelerators [17].                                                                                                                                                                          Fig. 3: Top-level architecture of M4BRAM modified from the Intel
+                                                                                                                                                                                                              M20K BRAM. The added circuit blocks are highlighted in orange.
+   BRAMAC [23] solves the data layout issue by storing data
+words along the BRAM row, as shown in Fig. 2(c). However,
+                                                                                                                                                                                                              B. In-BRAM Compute Dataflow
+when running in CIM mode, its two BRAM ports are both
+occupied by the in-BRAM MAC unit. Therefore, a DSP has                                                                                                                                                           In the compute mode, M4BRAM is automatically config-
+to either receive data from a separate BRAM configured as                                                                                                                                                     ured as a simple dual-port memory with a depth of 512 and
+normal memory or read the same operand being used by                                                                                                                                                          a data width of 32 bits, which is the BRAM data width
+the in-BRAM MAC unit, resulting in constrained dataflow                                                                                                                                                       supported by both Intel [26] and Xilinx [27]. The main BRAM
+and limited parallelism. To overcome these challenges, a new                                                                                                                                                  array’s port-A and port-B are configured as write and read
+CIM architecture that allows random access by the DSP while                                                                                                                                                   ports, respectively. Conventionally, the write-enable signal of
+performing in-BRAM computation is desirable.                                                                                                                                                                  the read port now becomes “don’t care”. This idle signal,
+                                                                                                                                                                                                              however, is reused in M4BRAM to dynamically indicate a
+                                        IV. M4BRAM A RCHITECTURE AND DATAFLOW                                                                                                                                 CIM instruction. If the write-enable signal wenB of the read
+                                                                                                                                                                                                              port-B is asserted, then the write port-A’s data dataA and
+A. Overview                                                                                                                                                                                                   address addrA will be treated as a CIM instruction and sent
+   Fig. 3 shows the top-level architecture of M4BRAM based                                                                                                                                                    to the eFSM. This controls the 4 BPEs, each can compute
+on the Intel M20K BRAM [26] with added circuit blocks                                                                                                                                                         an independent MAC2 operation between weights W and
+colored in orange. The routing interface (i.e., input and output                                                                                                                                              activations I. The weight precision Pw is pre-defined in
+crossbar) of M4BRAM is the same as that of M20K. The                                                                                                                                                          configuration SRAM while the activation precision is run-time
+configuration SRAM cell, mode-sram, allows M4BRAM to                                                                                                                                                          configurable through the CIM instruction as described later in
+operate in the memory mode or the compute mode. During                                                                                                                                                        Section IV-E.
+the memory mode, M4BRAM is identical to a conventional                                                                                                                                                           To start a MAC2 operation, a 32-bit weight vector consisting
+BRAM with configurable depth and data width. During the                                                                                                                                                       of multiple low-precision weight elements is copied from
+compute mode, M4BRAM can perform two MAC operations                                                                                                                                                           the main BRAM array to 4 BPEs through port-A’s read
+simultaneously, which is called a MAC2 operation [23] and                                                                                                                                                     circuits. The duplication shuffler can select a subset of the
+defined as P = (W1 I1 + W2 I2 ). The MAC2 operation is                                                                                                                                                        weight vector and duplicate it multiple times depending on
+performed by 4 in-BRAM processing elements (BPEs) that                                                                                                                                                        the duplication factor stored in configuration SRAM DP-sram.
+are decoupled from the main BRAM array. This approach                                                                                                                                                         The activation vector is sent from outside (e.g., an activation
+of decoupling computation from the main BRAM array is                                                                                                                                                         buffer) to the eFSM through dataA, and then fed to the 4
+similar to that of BRAMAC. However, unlike BRAMAC,                                                                                                                                                            BPEs. Since the read port-B is not occupied by BPE and eFSM
+M4BRAM only occupies one port (port-A) of the main BRAM                                                                                                                                                       during the entire MAC2 operation, it can continue to send the
+array to communicate with BPEs. A new duplication shuffler                                                                                                                                                    main BRAM array’s data to other logic resources such as DSP.
+can reorder and replicate the weight vector read from the                                                                                                                                                     After M4BRAM finishes computing, port-B is used to read
+main BRAM array, which allows the 4 BPEs to compute 4                                                                                                                                                         out the final result from BPE. The 2-to-1 mux MO selects the
+independent MAC2 operations, respectively. The rest of this                                                                                                                                                   output data between BPE and the main BRAM array.
+section details M4BRAM’s novel dataflow and new circuit
+blocks that make it much easier to be integrated within a DNN                                                                                                                                                 C. In-BRAM Processing Element (BPE)
+accelerator, surpassing prior works in terms of flexibility and                                                                                                                                                  The circuit design of BPE is based on the dummy BRAM
+hardware utilization.                                                                                                                                                                                         array of BRAMAC [23] but with a different physical geom-
+      W              I        W              I        W             I                                         32b from the Main BRAM Array
+                                                                                addrDP                 A<0:7>      B<0:7>        C<0:7>            D<0:7>
+           ×                      ×                       ×                         2b
+NW
+
+
+
+
+                                                                                   Decoder
+               NI        NW             NI                          NI
+                                                 NW
+               (a)                    (b)                     (c)
+                                                                                                     4:1            4:1                4:1              4:1
+Fig. 4: Different parallelism configurations supported by M4BRAM                                        8b               8b                   8b              8b
+                                                                                     2b
+for 8-bit weight precision: (a) NW =4, NI =1; (b) NW =2, NI =2; (c)
+                                                                                DP-sram          BPE-1             BPE-2              BPE-3            BPE-4
+NW =1, NI =4.
+                                                                                                        Fig. 5: Duplication shuffler.
+etry. In BRAMAC, the dummy BRAM array has a physical
+geometry of 7 rows × 160 columns. It can multiply the same                                           0~6             7~8             9 ~ 10
+                                                                          Port-A Address         addrRow           addrCol       addrDP
+activation with five 8-bit, ten 4-bit, or twenty 2-bit weights. In
+                                                                                                     0~7             8 ~ 15               16 ~ 23             24 ~ 31
+M4BRAM, however, each BPE contains a dummy array with                        Port-A Data         in1 <0:7>          in2 <0:7>            in3 <0:7>           in4 <0:7>
+7 rows × 32 columns1 that can multiply the same activation                                       0                 1~3
+with one 8-bit, two 4-bit, or four 2-bit weights.                                              inSign        inPrecision <0:2>           if ( inClr == 1 )
+                                                                           Byte Enable
+   Another key difference between M4BRAM BPE and                                               reset       start   copy       done       if ( inClr == 0 )
+BRAMAC is the supported parallelism configuration defined
+by NW and NI , where NW represents the number of weights                                     Fig. 6: M4BRAM’s CIM instruction format.
+multiplied by one activation and NI represents the number of
+                                                                          a duplication shuffler as shown in Fig. 5. The duplication
+activations multiplied by one weight. BRAMAC only exploits
+                                                                          shuffler is composed of four 4-to-1 mux, all controlled by a
+the computation parallelism of DNNs through activation-
+                                                                          decoder. The 32-bit weight vector read from the main BRAM
+sharing, i.e., it can only multiply the same activation with
+                                                                          array is divided into 4 slices (A, B, C, D) and sent to all 4-to-1
+many weights by keeping NI = 1 and scaling NW . On
+                                                                          muxes. The decoder receives a 2-bit address addrDP to select
+the other hand, the 4 BPEs in M4BRAM can receive dif-
+                                                                          a weight slice and duplicates it 1, 2, or 4 times depending
+ferent activations and multiply them with the same weight
+                                                                          on the duplication factor DP-sram (i.e., NI ). For example, if
+to also exploit weight-sharing. Fig. 4 shows three different
+                                                                          DP-sram = 1, then addrDP is ignored and the 4 BPEs will
+parallelism configurations supported by M4BRAM when the
+                                                                          receive A, B, C, D, respectively, which gives the parallelism
+weight precision is 8 bits. The color-shaded area in each
+                                                                          configuration shown in Fig. 4(a). On the other hand, if DP-
+configuration represents 4 MAC2 that can be computed by
+                                                                          sram = 4, then an 8-bit weight slice will be selected based on
+4 BPEs, respectively.
+   The reasoning behind supporting different parallelism con-             addrDP and broadcast to all BPEs, which gives the parallelism
+figurations is that scaling only NW can lead to low hardware              configuration shown in Fig. 4(c).
+utilization for DNNs that do not exhibit enough activation-               E. CIM Instruction Design
+sharing parallelism, as demonstrated in a recent study from
+                                                                             Fig. 6 shows M4BRAM’s CIM instruction format. Before
+Intel [28]. The study compares the hardware utilization of a
+                                                                          starting a MAC2 operation, the eFSM needs 2 cycles to
+tiled DNN accelerator across various parallelism configura-
+                                                                          receive 2 CIM instructions, which contain information for
+tions and DNNs, and shows that finding a balanced parallelism
+                                                                          2 weight/activation vectors, respectively. The port-A address
+configuration based on the DNN’s topology can significantly
+                                                                          contains row and column addresses (addrRow and addrCol)
+improve the hardware utilization and performance. Hence,
+                                                                          of a weight vector that needs to be copied from the main
+compared to BRAMAC which only supports one parallelism
+                                                                          BRAM array to BPE. It also includes a 2-bit addrDP to
+configuration (i.e., NI = 1), M4BRAM has the potential to
+                                                                          control the duplication shuffler. The port-A data contains 4
+achieve higher performance by flexibly adjusting its paral-
+                                                                          input activations to be multiplied by the weight vector in
+lelism configuration for specific DNNs. Section V-E will quan-
+                                                                          4 BPEs. Additional control information is encoded in each
+tify the benefits of M4BRAM over BRAMAC for accelerating
+                                                                          BRAM’s 4-bit byte-enable signal which is supported by both
+various DNNs.
+                                                                          Intel and Xilinx BRAMs. The inClr can be any M20K control
+D. Duplication Shuffler                                                   signal that is unused by the main BRAM array during the
+   In conventional FPGA accelerators with the compute engine              compute mode. When inClr is activated, the input activation
+consisting of only DSP and soft logic, the same weight read               sign and precision can be changed to support layer-wise mixed
+from BRAM can be routed to different processing elements                  activation precision. When inClr is deactivated, the byte-
+and multiplied by different activations to effectively increase           enable will contain flags to control the MAC2 operation.
+NI . In other words, the same weight must be duplicated in                F. Mixed-Precision Support
+different processing elements to enable weight-sharing. To
+                                                                             The proposed CIM instruction design allows M4BRAM’s
+realize such weight duplication in M4BRAM, we propose
+                                                                          BPE to compute MAC2 with 2-/4-/8-bit weights and 2- to 8-bit
+  1 As described later in Section IV-G, we also propose a second M4BRAM   activations chosen dynamically. Fig. 7(a) shows the diagram
+variant with a 7-row × 64-column dummy BRAM array in each BPE.            of a BPE consisting of a 7-row × 32-column dummy BRAM
+                                                                             ×4   Parallelism Configuration
+                                                                                   PW         NI      NW
+
+
+
+
+                                                                                                                                                   Port-A Row
+                                                                                                                   Main BRAM Bank #1                                    Main BRAM Bank #2
+
+
+
+
+                                                                                                                                                    Decoder
+    { I2[n], I1[n] }                         32 Columns                                       1        16               (64 × 160)                                           (64 × 160)
+                                                                                   2-bit      2        8
+                                                   32'b0                                      4        4
+         2:4 Demux
+
+
+                       Decoder Logic x2                                                       1        8
+                                          Sign-Extended W1
+                                                                                   4-bit      2        4                                          Column
+                                                                                                                     4:1 Column Mux               Decoder
+                                                                                                                                                                            4:1 Column Mux
+                                          Sign-Extended W2                                    4        2
+
+
+
+
+                                                                    7 Rows
+                                                                                              1        4
+                                                 (W1 + W2)                         8-bit      2        2           Port-A Read & Write             DOUT                 Port-A Read & Write
+                                                   INV                                        4        1
+                                                                                                                   DP-sram
+                                                                                                                                32b                  2:1                      32b
+                                                                                              1        32
+     addr                                   MAC2 Result P                          2-bit      2        16
+                                                Accumulator                                   4        8                                 Duplication Shuffler
+                                                                                              1        16
+                                          32b                 32b                  4-bit      2        8             16b              16b                       16b             16b
+                                                                                              4        4
+                     enable                  Read & Write                                     1        8              BPE-1             BPE-2                     BPE-3              BPE-4
+                precision                  Bit Parallel Adder                      8-bit      2        4
+                                                                                              4        2
+                                                                                                                     (7 × 64)          (7 × 64)                  (7 × 64)           (7 × 64)
+
+                                           (a)                                              (b)                                                     (c)
+Fig. 7: M4BRAM’s (a) BPE diagram; (b) Supported parallelism configurations (NI and NW ) under different weight precision (PW );
+(c) Architecture of M4BRAM-L. The DOUT control can come from the most significant bit of the read address.
+
+array and peripheral circuits. The BPE performs computation                                             But it also requires 2× read bandwidth to copy more weights
+on sign-extended weight vectors and uses a look-up table                                                from the main BRAM array. To achieve this, we apply memory
+approach to generate the partial sum [19]. In every cycle,                                              banking to divide the main BRAM array into two 64-row ×
+based on the received two activation bits {I2 [n], I1 [n]}, the                                         160-column banks so that each can provide a 32-bit weight
+partial sum is chosen from one of the first four BRAM rows                                              vector. Note that the read bandwidth is increased only internal
+and added to the MAC2 result P . The IN V row is used to                                                to the BRAM, an additional 2-to-1 mux selects between two
+store a temporary inverted partial sum if the activation is a                                           banks during normal BRAM access.
+signed number. The final MAC2 result P is added to the last
+BRAM row for accumulation. More details on the above bit-                                               H. Heterogeneous Accelerator with M4BRAM and DSP
+serial MAC2 dataflow, as well as the circuit design of different
+components, are detailed in [23].                                                                          During a MAC2 operation, the BPE and eFSM of
+   With bit-serial processing of activations, the MAC2 oper-                                            M4BRAM only occupy the main BRAM array’s write port
+ation in M4BRAM takes (n + 2) cycles for n-bit activation                                               (for 2 cycles) to receive operands, while the DSP can continue
+when the BPE is synchronous with the main BRAM array, and                                               to randomly access the main BRAM array through the read
+this latency can be further reduced to (n/2 + 2) by double-                                             port. Hence, the BPE and DSP can receive data from a
+pumping the BPE with a 2× main BRAM clock frequency                                                     shared M4BRAM cache and complement each other in a
+[23]. Furthermore, a lower weight precision improves MAC2                                               heterogeneous fashion, where the BPE is a bit-serial engine
+throughput because the 32-bit weight vector copied from                                                 with its latency proportional to the activation precision, and
+the main BRAM array can contain more elements. As a                                                     the DSP is a bit-parallel engine with fixed 1-cycle latency.
+result, M4BRAM can provide measurable hardware speedup                                                     To illustrate how the BPE and DSP can coordinate in a
+for diverse mixed-precision DNNs through both activation                                                tiled accelerator, we use Intel’s Deep Learning Accelerator
+quantization and weight quantization.                                                                   (DLA) [28] as an example. Fig. 8(a) shows how a CNN can be
+                                                                                                        partitioned into tiles along different dimensions in DLA, where
+G. M4BRAM Variants                                                                                      CV EC /KV EC represents the tile size along the input/output
+   To explore the trade-off between the MAC throughput gain                                             channel, RV EC represents the tile size along the filter height
+and the area overhead, we propose two M4BRAM variants,                                                  and width (assuming square filter), and PV EC /QV EC rep-
+called M4BRAM-S and M4BRAM-L, whose BPEs contain                                                        resents the tile size along output height/width. In order for
+small and large dummy BRAM arrays, respectively. The BPE                                                the BPE and DSP to work in parallel, the workload can be
+of M4BRAM-S has the same structure as the one described in                                              distributed along QV EC so that they will receive/compute
+Section IV-F. Fig. 7(b) shows the parallelism configurations                                            different inputs/output features (indicated by blue and red
+supported by M4BRAM-S for different weight precision.                                                   cubes in Fig. 8(a)). It is also possible to partition the workload
+Reducing the weight precision allows multiplying the same                                               along other dimensions, which is left for future work.
+activation with more weights, leading to higher NW . This                                                  Fig. 8(b) shows the proposed heterogeneous accelerator
+variant has a smaller area overhead and offers moderate MAC                                             (Hetero-DLA) that enhances DLA by using M4BRAM to
+throughput gain.                                                                                        store data. The input buffer sends two sets of input features
+   Fig. 7(c) shows the architecture of M4BRAM-L whose BPE                                               to the BPE and DSP, respectively. The filter data stored in
+contains a large dummy BRAM array with 7 rows and 64                                                    M4BRAM’s main BRAM array can be randomly accessed by
+columns. Compared to M4BRAM-S, M4BRAM-L can achieve                                                     both the BPE and DSP. For example, if the DSP computes
+2× higher weight-sharing parallelism as shown in Fig. 7(b).                                             faster, it can start to compute the next tile, C2, along the input
+           Input Feature                                          Filter                    Output Feature
+                                                                                                                TABLE I: Properties of the baseline Stratix-10 FPGAs
+       C                                                                                                                                   GX400                   GX650
+
+
+
+
+                                                                                           C
+                                                  C
+   VE
+
+
+                                                                                                                                              Area(%)1                Area(%)1
+
+
+
+
+                                                                                       VE
+                                              VE
+                                                                                                                    Resources         Count                   Count
+  C
+
+
+
+
+                                                                                   K
+                                         C
+                                                                                                                   Logic Block        12816    55.6           20736    54.7
+                                   RVEC                                     PVEC
+                                                                                         QVEC
+                                                                                                                      DSP              648     15.7           1152     17.0
+        DSP BPE
+ (a)                                                  KVEC                                                         M20K BRAM          1537     28.7           2489     28.3
+                                                                                                                  1 Calculated based on the normalized area metrics in [32].
+           Input      P1 × Q2 M4BRAM                  M4BRAM               M4BRAM
+           Buffer                      BPE              BPE                  BPE
+                                   K1 C1               K2 C1                KN C1
+                                                                                                Output
+                                                                                                             classification. The baseline 32-bit floating-point (FP32) models
+           Off-chip                    Data            Data                     Data
+            DRAM                                                                                Buffer       are taken from PyTorchCV [31] and quantized to fixed-
+                                  K1         C2       K2         C2        KN         C2
+                       P1 × Q 1
+                                       DSP                 DSP                  DSP
+                                                                                                             point using uniform symmetric quantization. The quantiza-
+ (b)                                                                                                         tion clipping thresholds are determined by minimizing the
+  LOAD                Tile 1            Tile 2              Tile 3         Tile 4
+                                                                                                             mean absolute error on the original weights and activations,
+                                                                                                             where activation statistics are estimated with a large random
+             Input (P,Q,C)
+ COMP                                    Tile 1              Tile 2             Tile 3                       training batch. For experiments involving intra-layer weight
+             Filter (R,C,K)
+
+ STORE
+                                     BPE
+                                                            Tile 1         Tile 2               Tile 3
+                                                                                                             quantization, the weights are partitioned into two slices along
+                                   DSP   IDLE
+ (c)         TIME
+                                                                                                             the output dimension and then quantized individually with
+                                                                                                             the above method. The models are then fine-tuned using the
+Fig. 8: (a) Partitioning a CNN into tiles along different dimensions                                         default Adam optimizer with a learning rate of 1e-5 for 20
+in DLA. The tile is distributed to BPE and DSP along QV EC . (b)
+Proposed heterogeneous DLA. (c) Inter-tile pipelined dataflow.
+                                                                                                             epochs following a cosine decay learning rate schedule.
+                                                                                                             Baseline and enhanced accelerator: We choose two baseline
+channel while the BPE is still computing on C1. The final                                                    FPGAs from Intel’s Stratix-10 family: GX400 and GX650
+results from the two engines are sent to the output buffer.                                                  (Table I). We apply Hetero-DLA described in Section IV-H to
+   Existing tiled CNN accelerators commonly apply double-                                                    evaluate the DNN benchmarks. We compare the performance
+buffering to reduce or hide off-chip DRAM access latency                                                     of Hetero-DLA to that of DLA, which has normal BRAM
+[12]–[14], [16], [17]. Double-buffering allows an accelerator                                                instead of M4BRAM. The matrix multiplication operation
+to pipeline three stages: loading inputs and filters, computing                                              in the self-attention module of ViT-Base is converted to 1D
+convolution, and storing outputs, as illustrated in Fig. 8(c).                                               convolution [28]. To maximize each accelerator’s performance,
+Similar to BRAMAC, M4BRAM supports double-buffering                                                          we develop a design space exploration tool to find the optimal
+during the compute mode – when the eFSM is not receiving                                                     tiling configuration for every DNN, following a similar ap-
+a CIM instruction, the main BRAM array’s write port is free                                                  proach used in prior FPGA accelerator works [16], [28]. The
+and can be used to load the next tile. During convolution,                                                   optimization target is set to perf × (perf /area) to balance
+the tile latency is determined by the slower latency between                                                 the performance and area cost. We build a cycle-accurate
+the BPE and DSP. In addition, when the BPE completes a                                                       simulator to obtain the latency of the DSP and BPE based on a
+dot product, the result needs to be read out through the main                                                given tiling configuration that splits the workload distribution
+BRAM’s read port, forcing the DSP to stall for 4 cycles and                                                  between the M4BRAM and DSP along the QV EC dimension.
+8 cycles in M4BRAM-S and M4BRAM-L, respectively given
+a 32-bit BRAM data width. Fortunately, this stall overhead                                                   B. M4BRAM Area and Frequency
+can be amortized over many MAC2 operations in the BPE                                                            Compared to M20K, the area overhead of M4BRAM-S
+since the dot product size is usually large in real-world CNNs.                                              comes from the duplication shuffler, eFSM, and 4 BPEs,
+For example, our performance simulator (discussed in Section                                                 which are 42 µm2 , 238 µm2 , and 856 µm2 respectively.
+V-A) shows that such DSP stalls contribute to an average of                                                  This represents an area increase of 19.6% over M20K. For
+only 4.8% of the total execution time for VGG-16 with 8-bit                                                  M4BRAM-L, the area of BPE and duplication shuffler double
+weights and the activation varying from 4 to 8 bits.                                                         2
+                                                                                                               , leading to a 33.4% area increase compared to M20K.
+                       V. E VALUATION                                                                        With M20K constituting ˜29% of the core area in the two
+A. Experimental Setup                                                                                        baseline FPGAs, M4BRAM-S and M4BRAM-L will increase
+                                                                                                             the FPGA core area by 5.6% and 9.5%, respectively, which
+M4BRAM modeling: We use COFFE [29] with 22-nm pre-
+                                                                                                             are higher than those reported in the previous works [21]–[23]
+dictive technology to model the area and delay of the baseline
+                                                                                                             mainly because our baseline FPGAs have a higher M20K:DSP
+M20K as well as new M4BRAM circuits. For M4BRAM’s
+                                                                                                             ratio. Furthermore, Section V-F will show that using the same
+eFSM, we write SystemVerilog and synthesize it using Syn-
+                                                                                                             area, M4BRAM will outperform DSP for accelerating mixed-
+opsys Design Compiler with TSMC 28-nm technology and
+                                                                                                             precision DNNs, thus offering a better area vs. performance
+scale the reported area to 22-nm technology.
+                                                                                                             scaling.
+DNN benchmarks: We choose AlexNet, VGG-16, ResNet-18,
+ResNet-34, and one self-attention module from the base Vision                                                   2 We do not consider the area overhead associated with memory banking as
+Transformer (ViT-Base) [30]. For DNNs used in the mixed-                                                     it is a feature already employed in some commercial BRAMs. The COFFE
+precision training experiments, we train them on ImageNet                                                    paper on BRAM [29] reports all results based on 2-bank architecture.
+                    TABLE II: Comparison between M4BRAM and prior compute-in-BRAM architectures
+                            Property               CCB              CoMeFa              BRAMAC             M4BRAM
+                            Variant                 –           D          A        1DA      2SA         S         L
+                      # of dummy arrays             –           –          –          1        2         4         4
+                      Dummy array size              –           –          –       7×160    7×160     7×32      7×64
+                    Weight precision (-bit)      Arbitrary   Arbitrary Arbitrary   2, 4, 8  2, 4, 8   2, 4, 8   2, 4, 8
+                   Activation precision (-bit)   Arbitrary   Arbitrary Arbitrary   2, 4, 8  2, 4, 8   2–8        2–8
+                   Weight-sharing factor NI         1           1          1          1        2      1, 2, 4   1, 2, 4
+                  Use transposed data layout        ✓           ✓          ✓
+                Allow DSP access during CIM                                                             ✓          ✓
+                   Support mixed-precision          ✓           ✓         ✓                             ✓          ✓
+                    Support multi-pumping                                 ✓          ✓                  ✓          ✓
+               # of occupied main BRAM ports       Two         Two       Two        Two       Two      One        One
+                     M20K area overhead           16.8%       25.4%      8.1%      16.9%     33.8%    19.6%      33.4%
+
+
+
+
+Fig. 9: Model accuracy and speedup over DLA for various DNNs. The weight precision is 8-bit. The dash-dotted black line represents a
+0.5% Top-1 accuracy loss compared to the baseline FP32 model.
+
+   The baseline M20K has a maximum frequency of 730 MHz                e.g., unbatched long short-term memory (LSTM) networks or
+in 20-nm technology [33]. With COFFE’s 22-nm technology,               attention-based models that require NI = 1. Finally, M4BRAM
+the BPE’s critical path delays are 903 ps and 925 ps in                only occupies one main BRAM port when performing CIM
+M4BRAM-S and M4BRAM-L, respectively, which are lower                   operations, thus offering more efficient interoperability with
+compared to BRAMAC (958 ps) because of the smaller                     DSP compared to other CIM architectures.
+dummy BRAM array size. When the BPE is double-pumped,
+M4BRAM-S and M4BRAM-L will limit M20K’s frequency to                   D. Mixed-Precision Accuracy vs. Performance Trade-off
+553 MHz and 540 MHz, respectively, which are ∼1.26× lower                 Accuracy, performance vs. activation quantization: Since
+than the baseline. A lower M20K frequency is not a concern             the computation latency of M4BRAM scales linearly with
+because realistic FPGA delays are usually constrained by soft          the activation precision, we first evaluate the model accuracy
+logic and routing, and it is unlikely that an FPGA accelerator         and performance by sweeping the activation precision from
+will run more than 500 MHz even on Stratix-10 with a more              4 to 8 bits while keeping the weight precision at 8 bits. We
+advanced 14-nm technology [34].                                        choose the GX650 FPGA in this experiment. For Hetero-DLA,
+                                                                       we consider three M4BRAM configurations – M4BRAM-S
+C. Comparison with Prior CIM Architectures                             with double-pumped BPE (DP-M4S), and M4BRAM-L with
+   Table II shows the architectural differences between                synchronous (SY-M4L) or double-pumped BPE (DP-M4L).
+M4BRAM and prior CIM architectures for FPGA, including                    Fig. 9 presents the Top-1 model accuracy vs. performance
+CCB [21], CoMeFa [22] and BRAMAC [23]. Both CCB and                    trade-off for various DNNs. For each DNN, we observe a drop
+CoMeFa require a transposed BRAM data layout that can not              in speedup when the activation becomes 5 bits, which is due to
+be accessed by DSP, leading to restricted dataflow and limited         a 2× increase in the DSP-packing factor as described in Sec-
+throughput improvement. Although M4BRAM shares a few                   tion III-A. However, 5-bit activation causes a non-negligible
+common features with BRAMAC, such as using a dummy                     accuracy loss of > 0.5% for all three evaluated DNNs, with a
+BRAM array (but with different sizes) to compute MAC2,                 maximum of 0.94% for ResNet-18. This highlights that solely
+it can perform mixed-precision computation as opposed to               relying on DSP-packing cannot provide an optimal accuracy
+BRAMAC. Furthermore, unlike other works that only support              vs. performance trade-off for mixed-precision DNNs.
+a fixed NI , M4BRAM can flexibly adjust its NI based on a                 When the activation precision is 6-bit, the three M4BRAM
+DNN’s topology to improve the utilization efficiency. Notably,         configurations deliver an average speedup of 2.16× across
+BRAMAC-2SA with NI = 2 can cause significant under-                    all evaluated DNNs, while incurring an accuracy loss of
+utilization for DNNs that involve matrix-vector multiplication,        < 0.5%. Specifically, the average speedups achieved by DP-
+                                                                                                                                         2.16×
+                                                                                                                                         2.13×
+                                                                                                                                     1.67×
+                                                                                                                                 1.35×
+                AlexNet                   VGG-16                    ResNet-18              ResNet-34              ViT-Base        GeoMean
+
+                          Fig. 10: Speedup of M4BRAM and BRAMAC over Intel’s DLA for single-precision DNNs.
+
+TABLE III: Top-1 accuracy of ResNet-34 under different %                   on DLA. All mixed-precision configurations achieve < 0.3%
+of 8-bit filters and the speedup of SY-M4L vs. all-4b DLA.                 accuracy loss compared to the retrained FP32 model. When the
+  Model          Weight          Activation    Top-1     Speedup vs.       ratio of 8-bit filters R increases from 5% to 15%, the accuracy
+  Config        Precision        Precision    Accuracy    4b DLA           increases by only 0.04%, but the speedup reduces from 2.33×
+                                                                           to 2.02×. This is because with R = 15% 8-bit filters, the
+ Baseline         32b               32b       75.16%        N.A.
+ Retrain          32b               32b       75.49%        N.A.           number of DSPs on the GX400 FPGA cannot achieve the
+  Mixed      95% 4b + 5% 8b          6b       75.22%       2.33 ×          same tiling configuration as R = 5%. Specifically, the optimal
+  Mixed     85% 4b + 15% 8b          6b       75.26%       2.02 ×          tiling configuration for R = 5% consumes 816 M4BRAM and
+  Mixed     75% 4b + 25% 8b          6b       75.37%       2.02 ×          612 DSP. To maintain the same tiling configuration when R =
+                                                                           15%, the resource utilization will increase to 912 M4BRAM
+M4S, SY-M4L, and DP-M4L are 1.92×, 2.26×, and 2.31×,                       and 666 DSP, which exceeds the number of DSP available
+respectively. When considering cases where the activation                  on the GX400 FPGA. These results demonstrate that combin-
+precision changes from 8 to 6 bits, the performance of SY-                 ing M4BRAM and DSP on a heterogeneous accelerator can
+M4L linearly increases, while the double-pumping feature                   provide a good trade-off between accuracy and performance
+of DP-M4S leads to an incremental speedup for every 2-bit                  when quantizing both weights and activations
+reduction in the activation precision. Interestingly, DP-M4L               E. M4BRAM vs. BRAMAC
+shows nearly identical speedup. We attribute this to the much
+                                                                              BRAMAC is the state-of-the-art compute-in-BRAM archi-
+higher MAC throughput of DP-M4L compared to DSP, which
+                                                                           tecture and has outperformed other prior approaches. We
+causes the tile latency to be bottlenecked by the latter.
+                                                                           therefore focus on comparing the performance of M4BRAM
+   Accuracy, performance vs. weight quantization: As de-                   and BRAMAC for accelerating real-world DNNs. We follow
+scribed in Section IV-F, the MAC throughput of M4BRAM                      the same evaluation methodology of BRAMAC [23] by using
+can be scaled by 2× with a 2× lower weight precision. This                 DLA as the baseline accelerator, and calculate the execution
+can lead to further performance improvement through intra-                 time of DLA that employs BRAMAC. We consider precision
+layer weight quantization. Recent work has demonstrated that               configurations where weights and activation have the same
+an FPGA-friendly intra-layer quantization approach is to have              precision in 2-/4-/8-bit. For VGG-16, ResNet-18, and ResNet-
+two filter groups with 4-bit and 8-bit precision, respectively,            34, the 8-bit configurations are evaluated using the GX650
+in every layer [16]. By properly choosing a uniform activation             FPGA due to the need for a larger buffer based on DLA’s
+precision and tuning the ratio R of the 8-bit filters, it is possible      BRAM usage model [35]. Other DNNs and precision config-
+to achieve higher performance than the pure 8-bit model while              urations are evaluated using the GX400 FPGA. In addition,
+maintaining accuracy comparable to the FP32 model.                         we apply double-pumping to M4BRAM-S to ensure a fair
+   To evaluate the potential of Hetero-DLA for intra-layer                 comparison with BRAMAC-1DA since these two architectures
+weight quantization, we choose the GX400 FPGA employing                    have similar M20K area overhead.
+M4BRAM-L with synchronous BPE and follow the approach                         Overall performance comparison: Fig. 10 shows the
+in [16] by dividing the FPGA resources into two groups.                    overall speedup over the baseline DLA after replacing the
+Each group utilizes M4BRAM-L to store either 4-bit or 8-                   normal BRAM with BRAMAC or M4BRAM. On average,
+bit filters and computes convolution using the available DSP               M4BRAM outperforms BRAMAC by 1.43× across vari-
+and M4BRAM-L resources. We conduct intra-layer weight                      ous DNNs. Specifically, BRAMAC-1DA and BRAMAC-2SA
+quantization experiments on ResNet-34 as a case study. Since               achieve an average speedup of 1.35× and 1.67× over DLA, re-
+we have shown that 6-bit activation precision has negligible               spectively. M4BRAM-S and M4BRAM-L provide even higher
+accuracy loss compared to the FP32 model, we set all activa-               speedups over DLA, reaching 2.16× and 2.13× on average,
+tion to 6-bit during mixed-precision training.                             respectively. These additional performance gains of M4BRAM
+   Table III shows the Top-1 accuracy of ResNet-34 under dif-              are attributed to allowing DSP to freely access the main
+ferent mixtures of 4-bit and 8-bit filters, as well as the resulting       BRAM array and supporting different parallelism configura-
+speedup achieved by Hetero-DLA over the all 4-bit model                    tions. Among the evaluated DNNs, AlexNet and ViT-Base
+                                                                1.64×
+                                                            1.35×
+                                                        1.06×
+           AlexNet         ViT-Base        ResNet-34    GeoMean
+
+Fig. 11: Speedup over BRAMAC-1DA for when M4BRAM-S sup-
+ports different sets of parallelism configurations.
+                                                                        Fig. 12: Speedup over GX-DSP when GX-M4 employs M4BRAM-
+show higher speedup since they contain more output channels             L with (a) synchronous and (b) double-pumped BPE. The weight
+                                                                        precision is 8-bit.
+in each layer, thus exhibiting higher NW that is well exploited
+by both BRAMAC and M4BRAM. On the other hand, VGG-
+                                                                        M4BRAM and DSP given the same area budget, we use two
+16, ResNet-18, and ResNet-34 contain relatively fewer output
+                                                                        GX650-like FPGAs. The first is called GX-M4 with 2489
+channels in their first several layers. As a result, continuing
+                                                                        M4BRAM-L but no DSP, and another is called GX-DSP
+to increase NW as in BRAMAC won’t benefit performance
+                                                                        containing 2489 normal BRAM and 640 DSP. We analytically
+due to low hardware utilization, while M4BRAM can exploit
+                                                                        model the performance of these two FPGAs for accelerating
+weight-sharing (by increasing NI ) to achieve higher hardware
+                                                                        AlexNet, ResNet-18, and ResNet-34 with 8-bit weight. Fig. 12
+utilization and speedup.
+                                                                        shows the speedup of GX-M4 over GX-DSP when sweeping
+   Performance ablation study: The performance benefits of
+                                                                        the activation precision from 4 to 8 bits. On average GX-M4
+M4BRAM are twofold: better interoperability with DSP by
+                                                                        offers 1.98× and 2.95× higher performance than GX-DSP
+using only one BRAM port for CIM, and flexible parallelism
+                                                                        across various DNNs. These results highlight that M4BRAM
+configurations through in-BRAM data duplication. To further
+                                                                        can offer a better performance vs. area scaling compared to
+investigate the effects of these two features, we conduct ab-
+                                                                        DSP, whose high-precision multiplier suffers from significant
+lation studies to compare the performance of double-pumped
+                                                                        under-utilization for low-precision multiplications.
+M4BRAM-S and BRAMAC-1DA. We restrict the supported
+parallelism configurations of M4BRAM by changing the                                           VI. C ONCLUSION
+weight-sharing factor NI in our design space exploration                   In this paper, we have proposed a new compute-in-BRAM
+tool. To test the performance benefits of M4BRAM’s better               architecture, called M4BRAM, to enhance the FPGA’s ca-
+interoperability with DSP, we simply set NI = 1, which                  pability for accelerating mixed-precision DNNs. M4BRAM
+effectively disables the in-BRAM data duplication scheme.               supports diverse mixed-precision configurations with 2-/4-/8-
+   Fig. 11 shows the resulting speedup of M4BRAM-S over                 bit weights and 2- to 8-bit activations to enable effective
+BRAMAC-1DA across three DNNs. When NI = 1, i.e.,                        performance vs. accuracy trade-off. Evaluation results on
+without in-BRAM data duplication, M4BRAM-S achieves                     various mixed-precision DNNs demonstrate that by employ-
+slightly better performance (1.06× on average) compared to              ing M4BRAM to a tiled accelerator, an average speedup
+BRAMAC-1DA. It is important to note that the total dummy                of 2.16× can be achieved with negligible accuracy loss of
+array size of BRAMAC-1DA is 7 × 160, which provides                     < 0.5% with the mixed-precision DNN compared to the FP32
+1.25× higher peak performance than M4BRAM-S with a total                baseline. Furthermore, M4BRAM offers different parallelism
+dummy array size of 7 × 128. But the better interoperability            configurations and better interoperability with DSPs, making
+between DSP and M4BRAM enables a more efficient dataflow,               it outperform a state-of-the-art compute-in-BRAM architecture
+effectively compensating for the lower peak performance. On             by 1.43× on average across various DNNs. Finally, compared
+the other hand, as M4BRAM-S supports more parallelism                   to DSPs, we show that M4BRAM can be more efficient
+configurations, the speedup over BRAMAC-1DA becomes                     for accelerating mixed-precision DNNs. With continuous ad-
+higher. When supporting all three parallelism configurations            vancements in mixed-precision quantization of DNNs, we
+shown in Fig. 4, M4BRAM-S achieves an average speedup                   believe that adding M4BRAM to future AI-optimized FPGAs
+of 1.64× over BRAMAC-1DA. These results demonstrate the                 can be highly valuable.
+additional performance that is enabled by the flexibility within
+M4BRAM, despite its lower peak performance compared to                                   VII. ACKNOWLEDGEMENT
+BRAMAC.                                                                   We would like to thank the anonymous reviewers for their
+                                                                        constructive feedback. This material is based upon work
+F. M4BRAM vs. DSP                                                       supported by the National Science Foundation under Grant
+   This section shows that M4BRAM can outperform DSP                    No. 2303626. We would also like to thank Ilya Ganusov for
+in terms of performance per area. As described in Section               the valuable discussion about FPGA BRAM architectures.
+V-B, the area overhead of M4BRAM-L translates to a 9.5%
+increase in the FPGA core area. On the GX650 FPGA, this
+is equivalent to 640 DSPs. To compare the performance of
+                             R EFERENCES                                             Memory with Configurable Bit-width For AI Edge Applications,” in
+                                                                                     IEEE Symposium on VLSI Technology and Circuits, 2022.
+ [1] S. Lie, “Thinking Outside the Die: Architecting the ML Accelerator of      [20] B. Zhang, S. Yin, M. Kim, J. Saikia, S.-C. Kwon, S. Myung, H. Kim,
+     the Future,” in 54th IEEE/ACM International Symposium on Microar-               S. J. Kim, J. sun Seo, and M. Seok, “PIMCA: A Programmable In-
+     chitecture (MICRO), 2021.                                                       Memory Computing Accelerator for Energy-Efficient DNN Inference,”
+ [2] M. Courbariaux, I. Hubara, D. Soudry, R. El-Yaniv, and Y. Bengio,               IEEE Journal of Solid-State Circuits, vol. 58, no. 5, pp. 1436–1449,
+     “Binarized Neural Networks: Training Deep Neural Networks with                  2023.
+     Weights and Activations Constrained to +1 or -1,” 2016. [Online].          [21] X. Wang, V. Goyal, J. Yu, V. Bertacco, A. Boutros, E. Nurvitadhi,
+     Available: https://arxiv.org/abs/1602.02830                                     C. Augustine, R. R. Iyer, and R. Das, “Compute-Capable Block RAMs
+ [3] F. Li, B. Liu, X. Wang, B. Zhang, and J. Yan, “Ternary Weight                   for Efficient Deep Learning Acceleration on FPGAs,” in 29th IEEE
+     Networks,” 2016. [Online]. Available: https://arxiv.org/abs/1605.04711          International Symposium on Field-Programmable Custom Computing
+                                                                                     Machines (FCCM), 2021.
+ [4] R. Banner, Y. Nahshan, and D. Soudry, “Post training 4-bit quantization
+                                                                                [22] A. Arora, T. Anand, A. Borda, R. Sehgal, B. Hanindhito, J. Kulkarni,
+     of convolutional networks for rapid-deployment,” in Neural Information
+                                                                                     and L. K. John, “CoMeFa: Compute-in-Memory Blocks for FPGAs,”
+     Processing Systems (NIPS), 2018.
+                                                                                     in 30th IEEE International Symposium on Field-Programmable Custom
+ [5] Q. Jin, J. Ren, R. Zhuang, S. Hanumante, Z. Li, Z. Chen, Y. Wang,
+                                                                                     Computing Machines (FCCM), 2022.
+     K.-M. Yang, and S. Tulyakov, “F8Net: Fixed-Point 8-bit Only
+                                                                                [23] Y. Chen and M. S. Abdelfattah, “BRAMAC: Compute-in-BRAM Ar-
+     Multiplication for Network Quantization,” 2022. [Online]. Available:
+                                                                                     chitectures for Multiply-Accumulate on FPGAs,” in 31st IEEE Interna-
+     https://arxiv.org/abs/2202.05239
+                                                                                     tional Symposium on Field-Programmable Custom Computing Machines
+ [6] S. Uhlich, L. Mauch, F. Cardinaux, K. Yoshiyama, J. A. Garcı́a,                 (FCCM), 2023.
+     S. Tiedemann, T. Kemp, and A. Nakamura, “Mixed Precision DNNs:             [24] S. I. Venieris and C.-S. Bouganis, “fpgaConvNet: A Framework for Map-
+     All you need is a good parametrization,” in International Conference on         ping Convolutional Neural Networks on FPGAs,” in 24th IEEE Annual
+     Learning Representations (ICLR), 2019.                                          International Symposium on Field-Programmable Custom Computing
+ [7] Q. Lou, F. Guo, L. Liu, M. Kim, and L. Jiang, “AutoQ: Automated                 Machines (FCCM), 2016.
+     Kernel-Wise Neural Network Quantization,” 2019. [Online]. Available:       [25] Xilinx, “Convolutional Neural Network with INT4 Optimization on
+     https://arxiv.org/abs/1902.05690                                                Xilinx Devices,” 2020. [Online]. Available: https://docs.xilinx.com/v/u/
+ [8] Z. Yao, Z. Dong, Z. Zheng, A. Gholami, J. Yu, E. Tan, L. Wang,                  en-US/wp521-4bit-optimization
+     Q. Huang, Y. Wang, M. W. Mahoney, and K. Keutzer, “HAWQV3:                 [26] D. M. Lewis, D. Cashman, M. Chan, J. Chromczak, G. Lai, A. Lee,
+     Dyadic Neural Network Quantization,” in International Conference on             T. Vanderhoek, and H. Yu, “Architectural Enhancements in Stratix V,”
+     Machine Learning (ICML), 2021.                                                  in ACM/SIGDA International Symposium on Field Programmable Gate
+ [9] A. Gholami, S. Kim, Z. Dong, Z. Yao, M. W. Mahoney, and K. Keutzer,             Arrays (FPGA), 2013.
+     “A Survey of Quantization Methods for Efficient Neural Network             [27] Xilinx, “7 Series FPGAs Memory Resources User Guide (UG473),”
+     Inference,” 2021. [Online]. Available: https://arxiv.org/abs/2103.13630         2019. [Online]. Available: https://docs.xilinx.com/v/u/en-US/ug473
+[10] P. Judd, J. Albericio, and A. Moshovos, “Stripes: Bit-serial deep neural        7Series Memory Resources
+     network computing,” in 49th IEEE/ACM International Symposium on            [28] M. S. Abdelfattah, D. Han, A. Bitar, R. Dicecco, S. O’Connell,
+     Microarchitecture (MICRO), 2016.                                                N. Shanker, J. Chu, I. Prins, J. Fender, A. C. Ling, and G. R. Chiu,
+[11] H. Sharma, J. Park, N. Suda, L. Lai, B. Chau, J. K. Kim, V. Chandra,            “DLA: Compiler and FPGA Overlay for Neural Network Inference
+     and H. Esmaeilzadeh, “Bit Fusion: Bit-Level Dynamically Composable              Acceleration,” in 28th International Conference on Field Programmable
+     Architecture for Accelerating Deep Neural Network,” in 45th ACM/IEEE            Logic and Applications (FPL), 2018.
+     International Symposium on Computer Architecture (ISCA), 2018.             [29] S. Yazdanshenas, K. Tatsumura, and V. Betz, “Don’t Forget the Mem-
+[12] Z. Dong, Y. Gao, Q. Huang, J. Wawrzynek, H. K.-H. So, and K. Keutzer,           ory: Automatic Block RAM Modelling, Optimization, and Architec-
+     “HAO: Hardware-aware Neural Architecture Optimization for Effi-                 ture Exploration,” in ACM/SIGDA International Symposium on Field-
+     cient Inference,” in 29th IEEE International Symposium on Field-                Programmable Gate Arrays (FPGA), 2017, pp. 115–124.
+     Programmable Custom Computing Machines (FCCM), 2021.                       [30] A. Dosovitskiy, L. Beyer, A. Kolesnikov, D. Weissenborn, X. Zhai,
+[13] P. Colangelo, N. Nasiri, E. Nurvitadhi, A. K. Mishra, M. Margala,               T. Unterthiner, M. Dehghani, M. Minderer, G. Heigold, S. Gelly,
+     and K. Nealis, “Exploration of Low Numeric Precision Deep Learning              J. Uszkoreit, and N. Houlsby, “An Image is Worth 16x16 Words:
+     Inference Using Intel® FPGAs,” in 26th IEEE International Symposium             Transformers for Image Recognition at Scale,” 2020. [Online].
+     on Field-Programmable Custom Computing Machines (FCCM), 2018.                   Available: https://arxiv.org/abs/2010.11929
+[14] J. Wang, Q. Lou, X. Zhang, C. Zhu, Y. Lin, and D. Chen, “Design Flow       [31] O. Sémery, “PyTorchCV,” 2023. [Online]. Available: https://pypi.org/
+     of Accelerating Hybrid Extremely Low Bit-Width Neural Network in                project/pytorchcv/
+     Embedded FPGA,” in International Conference on Field Programmable          [32] A. Arora, S. Mehta, V. Betz, and L. K. John, “Tensor Slices to the
+     Logic and Applications (FPL), 2018.                                             Rescue: Supercharging ML Acceleration on FPGAs,” in ACM/SIGDA
+[15] H. Fan, T. Chau, S. I. Venieris, R. Lee, A. Kouris, W. Luk, N. D.               International Symposium on Field-Programmable Gate Arrays, 2021.
+     Lane, and M. S. Abdelfattah, “Adaptable butterfly accelerator for          [33] Intel, “Intel Arria 10 Core Fabric and General Purpose
+     attention-based nns via hardware and algorithm co-design,” in 2022 55th         I/Os Handbook,” 2022. [Online]. Available: https://www.intel.com/
+     IEEE/ACM International Symposium on Microarchitecture (MICRO),                  programmable/technical-pdfs/683461.pdf
+     2022, pp. 599–615.                                                         [34] M. Stan, M. Hall, M. A. Ibrahim, and V. Betz, “HPIPE NX:
+[16] M. Sun, Z. Li, A. Lu, Y. Li, S.-E. Chang, X. Ma, X. Lin, and Z. Fang,           Boosting CNN Inference Acceleration Performance with AI-Optimized
+     “FILM-QNN: Efficient FPGA Acceleration of Deep Neural Networks                  FPGAs,” in International Conference on Field-Programmable Technol-
+     with Intra-Layer, Mixed-Precision Quantization,” in ACM/SIGDA In-               ogy (ICFPT), 2022, pp. 1–9.
+     ternational Symposium on Field-Programmable Gate Arrays (FPGA),            [35] U. Aydonat, S. O’Connell, D. Capalija, A. C. Ling, and G. R. Chiu, “An
+     2022.                                                                           OpenCL™ Deep Learning Accelerator on Arria 10,” in ACM/SIGDA
+[17] J. Wu, J. Zhou, Y. Gao, Y. Ding, N. Wong, and H. K.-H. So, “MSD:                International Symposium on Field-Programmable Gate Arrays (FPGA),
+     Mixing Signed Digit Representations for Hardware-efficient DNN Ac-              2017.
+     celeration on FPGA with Heterogeneous Resources,” in 31st IEEE
+     International Symposium on Field-Programmable Custom Computing
+     Machines (FCCM), 2023.
+[18] J. Kim, J. Lee, J. Lee, H.-J. Yoo, and J.-Y. Kim, “Z-PIM: An Energy-
+     Efficient Sparsity Aware Processing-In-Memory Architecture with Fully-
+     Variable Weight Precision,” in IEEE Symposium on VLSI Technology and
+     Circuits, 2020.
+[19] C.-F. Lee, C. Lu, C.-E. Lee, H. Mori, H. Fujiwara, Y.-C. Shih, T.-
+     L. Chou, Y. D. Chih, and T.-Y. J. Chang, “A 12nm 121-TOPS/W
+     41.6-TOPS/mm2 All Digital Full Precision SRAM-based Compute-in-
+

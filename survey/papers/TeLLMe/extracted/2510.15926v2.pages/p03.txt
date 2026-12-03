@@ -1,0 +1,108 @@
+                                                                                                                                                                                                                                                                   ,
+                                                                                                                                                                                                                                                                   ,
+TeLLMe v2: An Efficient End-to-End Ternary LLM Prefill and Decode Accelerator with Table-Lookup Matmul on Edge FPGAs
+
+                           MHA       Prefill (GEMM)          Decode (GEMV)                                  MHA                     FFN
+                                                                                                                                                                                                 RMS-MAX                    TLMM-FUSE
+            Quant                    Make the choice                                           Quant                     Quant                 Zynq        Programmable Logic(PL)
+                                                                    to                                                                                                                                                      Write Stream
+                                                                                                                                                PS            RPA              DA             Write Stream
+                                                                                                                                                                                                                            Elementwise
+  K Proj    Q Proj         V Proj                                                   K Proj     Q Proj      V Proj                Gate
+                                                                                                                     Up Proj                                                                 Find Row Max                    Operation
+                                        Input                    Input                                                           Proj
+                                                                                                                                                 Pre-                      Write Stream
+                                                                                     Deq        Deq         Deq                                                                                                                                          Weight
+   Deq          Deq         Deq       Embedding                Embedding                                                                      processing
+                                                                                                                                                           Write Stream                       RMS Denom                       Dequant
+
+
+
+
+                                                                                                                                                                                                                wise max
+                                                                                                                                                                                                                Channel-
+                                                                                                                      Deq         Deq                                      Compute SV                                                                    URAM
+                                                                                     RoPE                                                                   Reversed                                                           TLMM                       Buf
+
+
+
+
+                                                                                                                                                                                                                   buf
+    RoPE        RoPE                                                                             RoPE
+                                                                                                                                 SILU                       Fuse QKV       Compute QK
+                                         Bitnet                   Bitnet                                                                                                                      RMS Accum
+                           V Cache                                                  K Cache                V Cache                                          Attention       & Softmax                                          Quant                WBMU
+                                                        N                       N
+ K Cache
+                                      Transformer              Transformer                                                     Element-wise
+                                                                                        Softmax                                                                            Read Stream        Read Stream                   Read Stream                WBMU
+      Softmax                           Decoder                  Decoder                                              RMS Norm                             Read Stream
+                                      Block(Prefill)          Block(Decode)                                              Find Max               Post-
+                                                                                                                                                                                                                                                       Acess
+           RMS Norm                                                                           RMS Norm                                        procssing                                Top level controller logic
+                                                                                                                                                                                                                                                       WBMU
+                Find Max                                                                        Find Max                 Quant                                                                                                                          Load
+                Quant                   LM Head                 LM Head                                                                                                      weight0           weight1              tmp_c               weight1
+                                                                                                Quant                 Down Proj
+                                         Linear                  Linear                                                                                                                                          MAXI Buf2
+                                                                                                                                                                                                                                                     DDR Address
+           Output Proj                                                                        Output Proj              De-quant                                            tmp_d tmp_a      tmp_b K cache                         tmp_b K cache         Port
+                                                                                                                                                                  Config
+            De-quant                                                                           De-quant                                         Post-                       MAXI Buf0         MAXI Buf1                             MAXI Buf3
+                                            to                     Happy                                                                      procssing            REG
+                                                                                                                       RMS Norm
+FFN        RMS Norm                                                                                                      Find Max
+                                          TTFT                     TOPT                        RMS Norm                                         MAXI                SAXI      MAXI               MAXI               MAXI                 MAXI     MAXI Bundle
+                Find Max
+                                                                                                Find Max
+                                     TLMM-FUSE         RPA    DA      RMS-MAX
+                                                                                                                                                                              HP 0               HP 1                HP 2                HP 3
+
+
+                                                                                                                                                                              QoS                         QoS                            QoS
+Figure 1: Breakdown of TeLLMe 1.58-bit Model Inference                                                                                         DDR Memory Controller
+
+Process with Prefill and Generation
+                                                                                                                                                             Figure 2: System Architecture of TeLLMe
+
+
+                                                                                                                                              3 TeLLMe Design Methodology
+(25x18-bit multiplier, 48-bit accumulator). Ternary operations, with                                                                          3.1 Overview
+weights of -1, 0, or 1, require only simple selection or negation,                                                                            The technical challenges of ternary LLM implementation on edge
+underutilizing the DSP’s complex logic. Instead, LUTs can effi-                                                                               FPGA are shown as follows, ❶ Challenge of implementing
+ciently handle “pass,” “negate,” or “zero” operations, making DSPs a                                                                          TLMM for Ternary LLM on FPGA: The TLMM approach is well-
+resource- and power-inefficient choice for highly quantized neural                                                                            suited for implementing ternary linear operations. However, the
+networks better suited to FPGA fabric logic. At a larger architectural                                                                        current TL-based method on FPGA [14, 26] focuses solely on TL-
+scale, implementing ternary matmul with purely selection-based                                                                                based convolution or small-sized perception machine, overlooking
+logic also becomes inefficient in terms of resource utilization and la-                                                                       its interaction with on-chip and off-chip memory. This interaction
+tency. While ternary weights simplify multiplication into selections,                                                                         is critical for LLMs, which are memory-bound and heavily rely-
+achieving high parallelism demands numerous LUT-based multi-                                                                                  ing on efficient memory management. ❷ Hardware Support for
+plexers. This approach is suboptimal for large models (i.e., with                                                                             Mixed-Precision in Low-bit Quantization: Modern quantization
+large 𝑑 model ), where the limited set of ternary operations results in                                                                       strategies often employ a hybrid-precision approach, where weights
+repetitive computational patterns [14]. As an alternative to logic-                                                                           and activations are represented with both FP16 (attention, dequant,
+based acceleration, a table-lookup method has been proposed as an                                                                             quant, rotary embedding, etc) and quantized low-bit integers (lin-
+efficient solution for ternary matmul on CPUs [15]. This technique                                                                            ear). Designing a unified hardware architecture that can process
+leverages specialized SIMD instructions, such as ARM NEON and                                                                                 these varied data types without incurring significant performance
+AVX, for rapid parallel look-ups. However, its effectiveness is often                                                                         or area overhead is a complex task. ❸ Diverse Computational
+constrained by the limited size of the look-up table (256 bit/128 bit),                                                                       Patterns in Attention Mechanisms: The attention mechanism
+which can lead to frequent, high-latency memory accesses when                                                                                 in transformer models exhibits two different computational pro-
+the table is swapped.                                                                                                                         files. The initial prefill phase is compute-bound and characterized
+    FPGAs provide an optimal solution by leveraging their inherent                                                                            by parallel processing of the input prompt, while the subsequent
+LUT resources to implement larger tables using LUT-based Dis-                                                                                 decoding phase is memory-bound and involves sequential, auto-
+tributed RAM. As demonstrated in studies such as [12, 13, 26], each                                                                           regressive token generation. A successful FPGA accelerator should
+basic LUT can be configured to store values that facilitate neural                                                                            efficiently handle both distinct patterns.
+network inference. However, fine-grained control of LUT resources                                                                                 The overall Bitnet model architecture is depicted in Fig. 1, com-
+is currently limited to simple tasks like MNIST and smaller network                                                                           prising attention computation, linear projections with quantization
+sizes in the thousands level of neurons. To expand the area of TL-                                                                            and dequantization, rotary position embedding (RoPE), RMSNorm,
+based computing on FPGA, [14] introduces a CNN-specific TL en-                                                                                absolute maximum (ABSMAX) quantization, and SwiGLU modules.
+gine that adopts a coarse-grained approach to distributed LUTRAM.                                                                             During the prefill phase, the KV projections are stored in the KV
+Yet, this approach focuses solely on TL convolution logic, overlook-                                                                          cache, whereas in the decoding phase, the cached KV values are
+ing comprehensive dataflow considerations for real-world INT/FP                                                                               loaded for attention computation. As illustrated in Fig. 2, the accel-
+mixed-precision quantized neural network workloads. Moreover,                                                                                 erator architecture comprises the following key modules to address
+they lack the design in TL logics’ interactions with on-chip and                                                                              the challenges: (1) a TLMM engine that handles both decoding
+off-chip smemory, which is vital in the memory bound trait of                                                                                 and prefill passes, integrated with element-wise operations and
+transformer and LLM inference. To the domain to the LLM era, we                                                                               quantization, referred to as the TLMM-FUSE unit to address ❶,
+propose a TLMM engine for LLM inference on FPGAs, integrated                                                                                  ❷; (2) an on-chip weight buffer management unit (WBMU) that
+with a detailed exploration of efficient mix-precision design and                                                                             handles the off-chip DDR weight data transfer and accessing of the
+fine-grained on-chip URAM management.                                                                                                         URAM weight buffer to address ❶; (3) a reversed-reordered prefill
+

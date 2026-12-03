@@ -1,0 +1,83 @@
+When multiple dense layers are composed, we can redefine                    Data: Xin : the input tensor, shape (..., Cin )
+the intermediate activations such that the nonlinearity of the              Lh : number of hidden layers used in the MLPs
+previous layer is applied to the inputs of the current layer, as            realizing the L-LUTs
+shown in Eq. (3). This reparameterization does not change the               qin , qout : the input/output quantizers of the L-LUTs
+function represented by the network.                                        W [Lh + 1]: list of weights of the MLPs
+                                                                            B[Lh + 1]: list of biases of the MLPs
+                         N
+              ′(l)
+                         X      (l)
+                                         
+                                           ′(l−1)
+                                                  
+                                                       (l)                  σ: the activation function used in the MLPs
+            ai       =         wij ϕ(l−1) aj        + bi       (3)
+                                                                            use batchnorm: whether to fuse batch-normalization
+                         j=1
+                                                                            into the LUT-Dense
+                                     (l)            b
+                                                        (l)                 Result: Xout : the output tensor, shape (..., Cout )
+   If we set L-LUTi,j (x) = wij ϕ(l−1) (x) + N    i
+                                                     , we can fully            ′
+                                                                          1 Xin ← broadcast(Xin , shape = (..., Cin , Cout , 1));
+recover the functionality of the dense layer using LUT-Dense,             2 X ← qin (Xin );
+                                                                                            ′
+as Eq. (1) is now equivalent to Eq. (3). Since MLPs can                   3 for i in Lh do
+approximate any continuous function by the universal approx-              4       X ← einsum(...iod, iode → ...ioe, X, W [i]);
+imation theorem [12], the LUT-Dense layer can therefore also              5       X ← σ(X + B[i]);
+approximate any continuous function. In this way, the LUT-
+                                                                          6 X ← einsum(...iod, iod → ...io, X, W [−1]) +B[−1];
+Dense layer can also be regarded as a direct relaxation of
+                                                                          7 if use batchnorm then
+the dense layer, where the original point-wise activation-affine
+                                                                          8     X ← batchnorm(X, axis=−1);
+operations are replaced by more general nonlinear mappings
+realized by L-LUTs.                                                       9  X q ← qout (X);
+                                                                                             q
+   This formulation also allows for efficient GPU implementa-             10 Xout ← sum(X , axis=−2);
+
+tion during training. Let xin            in                               11 return Xout ;
+                           b,i,j,k and xb,i,j,l be the b-th sample
+in the minibatch, k-th input and l-th output of one dense layer            Algorithm 1: GPU-friendly LUT-layer Implementation
+inside the MLP implementing L-LUTi,j , we have
+                                                       !
+                        X                                                                     IV. I MPLEMENTATION
+          xout
+            b,i,j,l = ϕ     wi,j,l,k xin
+                                       b,i,j,k + bi,j,l .       (4)
+                                k
+                                                                            We build the proposed HGQ-LUT on top of the open-source
+                                                                          HGQ [13] framework for algorithm-hardware co-design and
+Assuming a contiguous memory layout, since the required                   the da4ml [15] framework for hardware-aware optimization
+indices are contiguous, the whole computation can be realized             as well as RTL generation. In particular, we implement the
+as a single, monolithic general matrix-matrix multiplication              LUT-layer introduced in Section III-A as a new layer type in
+(GEMM) operation followed by an activation function, which                HGQ with optional fused batch-normalization and convolution
+is highly optimized on modern GPUs.                                       variants. In da4ml, we extend the framework to support logic
+                                                                          lookup operations, along with the corresponding parsers and
+B. Mixed-precision Quantization                                           RTL generators for the LUT-layers.
+
+   Naively instantiating the LUT-layer described in Sec-                  A. Algorithm-Hardware Co-design with HGQ
+tion III-A with dense connectivity and fixed-point quantization              We implement the LUT-Dense as a new layer type in HGQ
+leads to substantial area overhead on FPGAs, as full L-                   using einsum operations for efficient GPU implementation
+LUT interconnection—analogous to dense MLP weights—is                     with multidimensional tensor support. Given an input tensor
+not required to recover or maintain network performance. To               Xin of shape (..., Cin ) and an output tensor Xout of shape
+reduce the area overhead, we adopt HGQ’s differentiable,                  (..., Cout ), where the ellipsis denotes arbitrary leading dimen-
+element-wise heterogeneous quantizers [13] for the inputs and             sions, the LUT-layer can be implemented as a series of einsum
+outputs of each L-LUT. Since 0-bit is natively supported in               operations as shown in Algorithm 1. In practice, we find
+HGQ quantizers, pruning is automatically performed if either              that MLPs implementing the L-LUTs typically require only
+the input or output quantizer of an L-LUT is set to 0-bit. In             a single hidden layer with a tanh activation function. As this
+particular, while it was not considered in previous works [2],            implementation avoids random memory access patterns and
+[11], [14], using the SAT (clamp) mode of quantizers creates              leverages XLA compilation [16], training speed is significantly
+considerable hardware overhead when implemented on FP-                    improved compared to prior LUT-aware training methods. In
+GAs, since additional comparators are required for saturation.            the algorithm, qin and qout are the input and output HGQ
+To avoid this overhead, we employ WRAP-mode quantizers for                quantizers with element-wise trainable bit-widths. W and B
+the inputs. Conversely, SAT mode is used for the outputs of               are lists of weights and biases of the MLPs realizing the L-
+each L-LUT to reduce bit width. Because each L-LUT truth                  LUTs, and σ is the activation function used in the MLPs.
+table is generated offline, saturation is resolved at compile time        When use_batchnorm is set to True, batch-normalization
+and does not require on-chip comparator logic, resulting in no            is applied before the output quantization. The final output
+additional hardware overhead.                                             is obtained by summing over the quantized outputs of the
+
+
+
+                                                                      3
+

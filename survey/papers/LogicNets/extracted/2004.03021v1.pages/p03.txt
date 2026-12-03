@@ -1,0 +1,129 @@
+                                       64x170                                    32x170                                   32x170
+                                    =10.8k 6:1 LUTs
+                                                                           with awareness of the FPGA hardware implementation cost by
+                                                                              =5.4k 6:1 LUTs                           =5.4k 6:1 LUTs
+
+
+
+
+                  6 x 2-bit connections
+
+
+
+
+                                                      6 x 2-bit connections
+
+
+
+
+                                                                                               6 x 2-bit connections
+                      Layer 0              Layer 1
+                                                                           restricting the fan-in of each artifical
+                                                                                                                  PCin neuron. Recalling that
+                                                              Layer 2
+
+
+
+                       per neuron
+
+
+
+
+                                                           per neuron
+
+
+
+
+                                                                                                    per neuron
+        Dataset                                                            the fan-in is computed as X = i=0            β, we observe that we
+                       64 x                 32 x               32 x
+                    12:2 NEQ            12:2 NEQ
+                                                                           have    two  key  topological   parameters  to control it:
+                                                            12:2 NEQ
+                                                                               • Number of inputs Cin : A DNN may have hundreds
+                                                                                  of neurons per layer, and connecting a neuron’s inputs
+
+
+
+
+                                                                      6 x 2-bit
+
+
+
+
+                                                                                                                             1 x 2-bit
+                                                                                  to every other neuron in the previous layer will result
+                                                   ∑
+
+
+
+
+                                                                                                                              output
+                                                                       inputs
+                     12:2 NEQ
+                     12:2 NEQ                                                     in an intractibly large fan-in. We take inspiration from
+                         ...
+                                              ﬂoating point
+                     12:2 NEQ                 weights
+                                                                                  the developments in sparse topologies (Section II-A),
+                                       1x12:2 LUT NEQ = 170x6:1 LUTs              connecting each neuron to γ previous neurons, with a
+                                                                                  γ much smaller than the previous layer size.
+       Fig. 3. Example sparse network and 6:1 LUT cost calculation.            • Bitwidth of inputs β: The bitwidth of the activations
+                                                                                  from the previous layer also has a large impact on fan-in
+2X different inputs, observing the output, and recording it into
+                                                                                  X. We apply training-time techniques developed in prior
+the truth table.
+                                                                                  work (Section II-A) to quantize the activations to ≤ 4-bits,
+   In LogicNets, we refer to the Verilog implementation of an
+                                                                                  which reduces the fan-in substantially.
+X : Y truth table as a Hardware Building Block (HBB), and
+any trained artifical neuron that can be converted into an HBB                 With    these fan-in restrictions in place, we can explore
+as a Neuron Equivalent (NEQ). Since the internal complexity                topologies     with different number of neurons and layers while
+of NEQs does not matter as long as the number of input-                    avoiding      the  exponential growth in LUT cost, using the
+output bits are fixed, we can add components that makes the                cost   model    to  guide the exploration. To compute the total
+DNN training process easier into the NEQ. Figure 2 illustrates             FPGA       resource   cost for a network, we can simply sum
+this for a 6:1 NEQ with floating point weights and batch                   the   resources    taken  up by each NEQ in the topology. We
+normalization, with six FP32 values for the weights and four               provide     an  example   for the network illustrated in Figure 3.
+for the batch normalization parameters, requiring 10 · 32 = 320            Here,     each  neuron   output   is quantized to β = 2 bits, and
+bits of storage. The equivalent HBB only requires 64 bits to               is  connected     to γ  =  6  outputs   from the previous layer as
+store the truth table, which is 5× smaller.                                its  input.   Thus,  X  =   6 · 2  =  12 and Y = 2. According to
+                                                                           Equation 1, the cost for a 12-bit-input, 2-bit-output NEQ is
+B. The FPGA LUT Cost of Large Truth Tables                                 LUTCost(12, 2) = 23 · (212−4 − (−1)12 ) = 170 6:1 LUTs.
+   To implement NEQs that have either more inputs or more Since there are 128 such NEQs in total, the estimated cost for
+bits per input, we need HBBs with larger X values, which can this network is 128 · 170 = 21760 6:1 LUTs.
+be implemented by combinations of smaller FPGA LUTs. For
+                                                                           IV. T HE L OGIC N ETS D ESIGN F LOW AND I MPLEMENTATION
+instance, the output of two 6:1 LUTs can be fed into a third 6:1
+LUT to act as a multiplexer, implementing a 7:1 LUTs using                     Having explored the foundational ideas in Section III, we
+three 6:1 LUTs. For higher output bitwidth Y the cost scales               now     present LogicNets as a three-step design flow to train
+linearly, if each additional output bit is produced by adding              DNNs      that map directly and efficiently to FPGAs:
+a copy of the table. Generalizing this, we can analytically                    1) Define Hardware Building Blocks (HBB) and Neuron
+estimate the number of 6:1 FPGA LUTs required to implement                          Equivalents (NEQ)
+an X : Y HBB using Equation 1.                                                 2) Define and train a DNN of NEQs in PyTorch then convert
+                                     Y                                              to netlist of HBBs
+             LUTCost(X, Y) =             · (2X−4 − (−1)X )             (1)     3) Postprocess the netlist, synthesize to obtain a bitfile
+                                      3
+                                                                               Figure 4 illustrates the steps in the LogicNets design flow.
+However, scaling up X in this manner is expensive: the number
+                                               1                           We have implemented a prototype of this design flow with
+of LUTs needed grows exponentially with X. For instance,
+                                                                           a PyTorch library in order to enable faster design space
+implementing a single 32 : 1 NEQ would require close to a
+                                                                           exploration. In the following sections, we describe each step
+hundred million 6:1 LUTs, which is much larger than even the
+                                                                           in greater detail.
+largest FPGAs available today. Thus, it is critical to keep the
+fan-in X small enough so that each NEQ in the topology has A. Define HBBs and NEQs
+a reasonably small LUT cost.
+                                                                               As described in Section III-A, NEQs and HBBs constitute
+C. Designing Topologies with Restricted Fan-In                             the building blocks of LogicNets on the PyTorch and Verilog
+                                                                           side, respectively. The first step in the design flow is to identify
+   Modern DNN topologies do not necessarily restrict neuron
+                                                                           the range of X : Y values that yield HBBs with reasonable
+fan-in, which makes them impractical for direct mapping to
+                                                                           LUT cost, and to define corresponding NEQs in PyTorch that
+HBBs. In LogicNets, we propose to co-design DNN topologies
+                                                                           can be trained with the sparsity and activation quantization
+  1 Although special FPGA capabilities such as F7MUX/F8MUX and heuristic   restrictions in place. These can be NEQs that map to single 6:1
+logic minimization decrease the LUT cost, the exponential trend remains.   or 5:2 FPGA LUTs, or a generic X:Y truth table that will be
+

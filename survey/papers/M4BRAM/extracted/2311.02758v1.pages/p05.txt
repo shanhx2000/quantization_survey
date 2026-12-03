@@ -1,0 +1,90 @@
+                                                                             ×4   Parallelism Configuration
+                                                                                   PW         NI      NW
+
+
+
+
+                                                                                                                                                   Port-A Row
+                                                                                                                   Main BRAM Bank #1                                    Main BRAM Bank #2
+
+
+
+
+                                                                                                                                                    Decoder
+    { I2[n], I1[n] }                         32 Columns                                       1        16               (64 × 160)                                           (64 × 160)
+                                                                                   2-bit      2        8
+                                                   32'b0                                      4        4
+         2:4 Demux
+
+
+                       Decoder Logic x2                                                       1        8
+                                          Sign-Extended W1
+                                                                                   4-bit      2        4                                          Column
+                                                                                                                     4:1 Column Mux               Decoder
+                                                                                                                                                                            4:1 Column Mux
+                                          Sign-Extended W2                                    4        2
+
+
+
+
+                                                                    7 Rows
+                                                                                              1        4
+                                                 (W1 + W2)                         8-bit      2        2           Port-A Read & Write             DOUT                 Port-A Read & Write
+                                                   INV                                        4        1
+                                                                                                                   DP-sram
+                                                                                                                                32b                  2:1                      32b
+                                                                                              1        32
+     addr                                   MAC2 Result P                          2-bit      2        16
+                                                Accumulator                                   4        8                                 Duplication Shuffler
+                                                                                              1        16
+                                          32b                 32b                  4-bit      2        8             16b              16b                       16b             16b
+                                                                                              4        4
+                     enable                  Read & Write                                     1        8              BPE-1             BPE-2                     BPE-3              BPE-4
+                precision                  Bit Parallel Adder                      8-bit      2        4
+                                                                                              4        2
+                                                                                                                     (7 × 64)          (7 × 64)                  (7 × 64)           (7 × 64)
+
+                                           (a)                                              (b)                                                     (c)
+Fig. 7: M4BRAM’s (a) BPE diagram; (b) Supported parallelism configurations (NI and NW ) under different weight precision (PW );
+(c) Architecture of M4BRAM-L. The DOUT control can come from the most significant bit of the read address.
+
+array and peripheral circuits. The BPE performs computation                                             But it also requires 2× read bandwidth to copy more weights
+on sign-extended weight vectors and uses a look-up table                                                from the main BRAM array. To achieve this, we apply memory
+approach to generate the partial sum [19]. In every cycle,                                              banking to divide the main BRAM array into two 64-row ×
+based on the received two activation bits {I2 [n], I1 [n]}, the                                         160-column banks so that each can provide a 32-bit weight
+partial sum is chosen from one of the first four BRAM rows                                              vector. Note that the read bandwidth is increased only internal
+and added to the MAC2 result P . The IN V row is used to                                                to the BRAM, an additional 2-to-1 mux selects between two
+store a temporary inverted partial sum if the activation is a                                           banks during normal BRAM access.
+signed number. The final MAC2 result P is added to the last
+BRAM row for accumulation. More details on the above bit-                                               H. Heterogeneous Accelerator with M4BRAM and DSP
+serial MAC2 dataflow, as well as the circuit design of different
+components, are detailed in [23].                                                                          During a MAC2 operation, the BPE and eFSM of
+   With bit-serial processing of activations, the MAC2 oper-                                            M4BRAM only occupy the main BRAM array’s write port
+ation in M4BRAM takes (n + 2) cycles for n-bit activation                                               (for 2 cycles) to receive operands, while the DSP can continue
+when the BPE is synchronous with the main BRAM array, and                                               to randomly access the main BRAM array through the read
+this latency can be further reduced to (n/2 + 2) by double-                                             port. Hence, the BPE and DSP can receive data from a
+pumping the BPE with a 2× main BRAM clock frequency                                                     shared M4BRAM cache and complement each other in a
+[23]. Furthermore, a lower weight precision improves MAC2                                               heterogeneous fashion, where the BPE is a bit-serial engine
+throughput because the 32-bit weight vector copied from                                                 with its latency proportional to the activation precision, and
+the main BRAM array can contain more elements. As a                                                     the DSP is a bit-parallel engine with fixed 1-cycle latency.
+result, M4BRAM can provide measurable hardware speedup                                                     To illustrate how the BPE and DSP can coordinate in a
+for diverse mixed-precision DNNs through both activation                                                tiled accelerator, we use Intel’s Deep Learning Accelerator
+quantization and weight quantization.                                                                   (DLA) [28] as an example. Fig. 8(a) shows how a CNN can be
+                                                                                                        partitioned into tiles along different dimensions in DLA, where
+G. M4BRAM Variants                                                                                      CV EC /KV EC represents the tile size along the input/output
+   To explore the trade-off between the MAC throughput gain                                             channel, RV EC represents the tile size along the filter height
+and the area overhead, we propose two M4BRAM variants,                                                  and width (assuming square filter), and PV EC /QV EC rep-
+called M4BRAM-S and M4BRAM-L, whose BPEs contain                                                        resents the tile size along output height/width. In order for
+small and large dummy BRAM arrays, respectively. The BPE                                                the BPE and DSP to work in parallel, the workload can be
+of M4BRAM-S has the same structure as the one described in                                              distributed along QV EC so that they will receive/compute
+Section IV-F. Fig. 7(b) shows the parallelism configurations                                            different inputs/output features (indicated by blue and red
+supported by M4BRAM-S for different weight precision.                                                   cubes in Fig. 8(a)). It is also possible to partition the workload
+Reducing the weight precision allows multiplying the same                                               along other dimensions, which is left for future work.
+activation with more weights, leading to higher NW . This                                                  Fig. 8(b) shows the proposed heterogeneous accelerator
+variant has a smaller area overhead and offers moderate MAC                                             (Hetero-DLA) that enhances DLA by using M4BRAM to
+throughput gain.                                                                                        store data. The input buffer sends two sets of input features
+   Fig. 7(c) shows the architecture of M4BRAM-L whose BPE                                               to the BPE and DSP, respectively. The filter data stored in
+contains a large dummy BRAM array with 7 rows and 64                                                    M4BRAM’s main BRAM array can be randomly accessed by
+columns. Compared to M4BRAM-S, M4BRAM-L can achieve                                                     both the BPE and DSP. For example, if the DSP computes
+2× higher weight-sharing parallelism as shown in Fig. 7(b).                                             faster, it can start to compute the next tile, C2, along the input
+

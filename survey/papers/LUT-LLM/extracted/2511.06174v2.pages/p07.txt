@@ -1,0 +1,59 @@
+dataflow [7], [32] or sequential [8], [31] execution strategies.                           V. E XPERIMENT
+While both exhibit strong performance for arithmetic-intensive     A. Experiment Setup
+operations, they are suboptimal when the LUTLinear engine
+is introduced. For example, in a linear projection followed by     Models, Datasets, and Algorithm. Our overall scheme (fol-
+attention computations, pure dataflow execution (Figure 9(a))      lowing the notation in Table I) is: G = 512, v = 2, cw = 16,
+instantiates separate hardware modules for each operation and      ca = 64, and INT8 quantized lookup tables. Based on Qwen 3
+streams partial outputs through FIFOs. However, in the case of     1.7B model [51], we first calibrate for activation quantization.
+LUTLinear, generating partial outputs for streaming requires       We applied per-tensor zero-point quantization [52] on the
+iterating over input vectors along the hidden dimension. This      lookup tables, which quantizes the FP32 lookup tables X into
+introduces two inefficiencies: (1) the same codebook must be       quantized matrix XIN T 8 by
+reloaded multiple times, and (2) the centroid search cannot be         s = (max(X) − min(X))/256, z = − min(X)/s
+pipelined, as the codebooks vary across the hidden dimension.                                                                    (10)
+                                                                                    XIN T 8 = min(256, max(0, sX + z))
+These issues result in a significant stall latency in the linear
+layer. On the other hand, applying a purely sequential execu-      We optimize the two-stage training scheme of LUT-DLA
+tion strategy (Figure 9(b)) requires the accelerator to allocate   [20]. In the first stage, a fine-grained, layer-wise initialization
+large buffers with high memory partitioning to compute and         of K-means is applied to obtain the activation centroids.
+store attention scores. Consequently, the available memory ca-     This improves the overall training stability. Additionally, we
+pacity and port bandwidth for table lookups in LUTLinear are       design algorithmic optimizations for the forward and backward
+reduced, constraining the decoding and short-context prefilling    passes. In the forward pass, we construct a new lookup table
+speed since they are memory-bound.                                 gathering reduce kernel, which cuts memory usage with run-
+   Inspired by previous accelerators [27], [28], we design LUT-    time lookup table reconstructions and accelerates the training
+LLM to employ a spatial-temporal hybrid execution strategy         process by fusing table lookups and accumulations. In the
+(Figure 9(c)). The LUTLinear engine executes sequentially          backward pass, we fuse the kernels that compute the gradient
+across different operations, while its outputs are delivered to    of weights and centroids. These updates allow us to train
+subsequent modules, i.e., attention, SwiGLU, and LayerNorm,        models beyond 1B parameters. Quantization-aware training
+via dataflow execution. The data transfer logic is coarse-         is supported with the Straight-Through Estimator (STE) [53]
+grain reconfigured similar to [27] by execution control signal     with adjustable gradients. With these optimizations, the total
+to the accmulator (Figure 7(b)). This approach enables the         training time is reduced from over 1,000 A100 GPU hours to
+LUTLinear engine to iterate over input vectors along the           approximately 10 A100 GPU hours, representing an efficiency
+sequence dimension, sustaining a perfectly pipelined centroid      improvement over LUT-DLA.
+search without codebook reloads. At the same time, the mem-           After training for activation quantization, we reconstruct the
+ory requirements for attention remain the same as dataflow         weights from the trained lookup tables, then apply GPTVQ
+execution, saving 14% on-chip resources for high-throughput        [25]. Then, we pre-compute the new lookup tables by com-
+table lookups used in LUTLinear than sequential execution.         puting the dot products between the vectors in activation
+                                                                   codebooks and weight codebooks.
+                                                                      For evaluation, we utilize the GLUE benchmark [54],
+                                                                   SQuAD v2 [47], and MMLU-Pro [55] for question-answering
+                                                                   dataset. Benchmarks are evaluated based on accuracy and F1
+E. Other Design Features
+                                                                   score. We compare with SmoothQuant [35] and SpinQuant
+                                                                   [56] in W8A8 to represent scalar quantization schemes.
+Efficient Attention for both Prefill and Decode Stages.            Metrics. We employ latency (end-to-end and decoding) and
+Since LUT-LLM performs the prefill and decode stage on the         energy efficiency in tokens per Joule as metrics. We convert
+same design, ensuring high efficiency for both stages simul-       latency to relative speedup for better visualization.
+taneously can be challenging. The prefill stage can parallelize    Target Devices and Tools. LUT-LLM is prototyped on AMD
+computations along the sequence for Q, K, and V , while the        Alveo V80 FPGA [18]. To design the circuit, we use Xilinx
+decode stage only has a single token Q vector involved. In         Vitis HLS 2024.2 with TAPA framework [57] and utilize
+LUT-LLM, we parallelize computations only along the hidden         RapidStream [58], [59] for coarse-grain floorplanning to re-
+dimension and sequence dimension for K and V . This ensures        duce routing congestion and improve timing. The design is
+full utilization of every compute element in both stages.          implemented with Vivado 2024.2 with our customized block
+KV Cache Prefetch and Write-out Orchestrations. During             design to integrate the HLS-based RTL block and generate the
+the prefill stage, the KV cache is streamed to the HBM             bitstream. Resource utilizations is in Table ??.
+controller while delivering to the dataflow attention engine.      GPU Benchmarking. We select AMD Instinct MI210 [60]
+During the decode stage, previously dumped KV cache is             and NVIDIA A100 [19] as representatives. Table II compares
+prefetched from HBM when the first linear projection is            V80 with the GPUs. The peak TOPs for V80 is scaled based on
+running. The KV embeddings of the new token will then be           the achieved frequency. We use Huggingface Transformers for
+written to HBM at the end of the KV cache.                         a naive GPU baseline and vLLM [61] with GPTQ [15] INT8
+

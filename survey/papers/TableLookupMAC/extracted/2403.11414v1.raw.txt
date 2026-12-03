@@ -1,0 +1,1626 @@
+arXiv:2403.11414v1 [cs.AR] 18 Mar 2024
+
+Table-Lookup MAC: Scalable Processing of Quantised Neural
+Networks in FPGA Soft Logic
+Daniel Gerlinghoff
+
+Benjamin Chen Ming Choong
+
+Rick Siow Mong Goh
+
+Institute of High Performance
+Computing, Agency for Science,
+Technology and Research
+Singapore
+gerlinghoffd@ihpc.a-star.edu.sg
+
+Institute of High Performance
+Computing, Agency for Science,
+Technology and Research
+Singapore
+choongbcm@ihpc.a-star.edu.sg
+
+Institute of High Performance
+Computing, Agency for Science,
+Technology and Research
+Singapore
+gohsm@ihpc.a-star.edu.sg
+
+Weng-Fai Wong
+
+Tao Luo∗
+
+National University of Singapore
+Singapore
+wongwf@nus.edu.sg
+
+Institute of High Performance
+Computing, Agency for Science,
+Technology and Research
+Singapore
+tluo001@e.ntu.edu.sg
+
+ABSTRACT
+
+CCS CONCEPTS
+
+Recent advancements in neural network quantisation have yielded
+remarkable outcomes, with three-bit networks reaching state-ofthe-art full-precision accuracy in complex tasks. These achievements present valuable opportunities for accelerating neural networks by computing in reduced precision. Implementing it on
+FPGAs can take advantage of bit-level reconfigurability, which
+is not available on conventional CPUs and GPUs. Simultaneously,
+the high data intensity of neural network processing has inspired
+computing-in-memory paradigms, including on FPGA platforms.
+By programming the effects of trained model weights as lookup operations in soft logic, the transfer of weight data from memory units
+can be avoided, alleviating the memory bottleneck. However, previous methods face poor scalability – the high logic utilisation limiting them to small networks/sub-networks of binary models with
+low accuracy. In this paper, we introduce Table Lookup MultiplyAccumulate (TLMAC) as a framework to compile and optimise
+quantised neural networks for scalable lookup-based processing.
+TLMAC clusters and maps unique groups of weights to lookupbased processing elements, enabling highly parallel computation
+while taking advantage of parameter redundancy. Further place and
+route algorithms are proposed to reduce LUT utilisation and routing
+congestion. We demonstrate that TLMAC significantly improves
+the scalability of previous related works. Our efficient logic mapping and high degree of reuse enables entire ImageNet-scale quantised models with full-precision accuracy to be implemented using
+lookup-based computing on one commercially available FPGA.
+
+• Hardware → Reconfigurable logic and FPGAs; Logic synthesis; • Computing methodologies → Artificial intelligence.
+
+∗ Corresponding author
+
+Permission to make digital or hard copies of all or part of this work for personal or
+classroom use is granted without fee provided that copies are not made or distributed
+for profit or commercial advantage and that copies bear this notice and the full citation
+on the first page. Copyrights for components of this work owned by others than the
+author(s) must be honored. Abstracting with credit is permitted. To copy otherwise, or
+republish, to post on servers or to redistribute to lists, requires prior specific permission
+and/or a fee. Request permissions from permissions@acm.org.
+FPGA ’24, March 3–5, 2024, Monterey, CA, USA
+© 2024 Copyright held by the owner/author(s). Publication rights licensed to ACM.
+ACM ISBN 979-8-4007-0418-5/24/03. . . $15.00
+https://doi.org/10.1145/3626202.3637576
+
+KEYWORDS
+Quantised Neural Networks, LUT-based Computing, Place & Route,
+Clustering, Simulated Annealing, Field-Programmable Gate Array
+ACM Reference Format:
+Daniel Gerlinghoff, Benjamin Chen Ming Choong, Rick Siow Mong Goh,
+Weng-Fai Wong, and Tao Luo. 2024. Table-Lookup MAC: Scalable Processing
+of Quantised Neural Networks in FPGA Soft Logic. In Proceedings of the 2024
+ACM/SIGDA International Symposium on Field Programmable Gate Arrays
+(FPGA ’24), March 3–5, 2024, Monterey, CA, USA. ACM, New York, NY, USA,
+11 pages. https://doi.org/10.1145/3626202.3637576
+
+1
+
+INTRODUCTION
+
+FPGAs have emerged as an important platform for AI workloads,
+known for their ability to process many data streams concurrently
+at a high throughput and low latency. Furthermore, their malleability enables users to adapt and customise architectures to the everevolving landscape of algorithms. In view of their bit-level reconfigurability, FPGAs are especially suitable accelerators for quantised
+neural networks (QNN), in which data precision is reduced to 2
+to 7 bits. Recent quantisation methods have advanced to reach
+full-precision model accuracy with only 3-bit weights and activations [20]. Programmable logic allows FPGAs to implement low-bit
+arithmetic that is not available in CPU and GPU devices.
+Numerous high-performance FPGA-based neural network accelerators have been proposed [18, 19, 29]. A conventional design
+approach is to use BRAM blocks for storing weights and activation
+data, while DSP slices or logic fabric execute multiply-accumulate
+(MAC) operations which dominate neural network computation.
+However, as AI workloads are data-intensive, this separation between storage (BRAM) and processing units (DSPs) demands a high
+volume of data transfers between them [15]. To address these inefficiencies, custom BRAM circuits for FPGAs supporting computingin-memory (CIM) were brought forward, enabling the BRAM to
+
+FPGA ’24, March 3–5, 2024, Monterey, CA, USA
+
+Daniel Gerlinghoff, Benjamin Chen Ming Choong, Rick Siow Mong Goh, Weng-Fai Wong, and Tao Luo
+
+Binary Neural Network (1b)
+
+Quantised Neural Network (2-4b)
+
+Logic Expansion
+
+Weight Group Clustering
+LUT
+
+Weights
+Logic Pruning
+
+LUT
+
+LUT
+
+Retraining on Dataset
+
+Weights
+
+Weight Groups
+
+Routing
+Optimisation
+
+For ImageNet
+model, select layer
+that fits on FPGA
+
+With high logic
+density, fit entire
+ImageNet model
+onto FPGA
+
+LUT-based
+NN Compute
+
+LUT-based
+NN Compute
+
+(a) Prior work
+
+LUT
+LUT
+
+(b) This work
+
+Figure 1: Comparison of steps involved in obtaining FPGA
+soft logic for neural networks. While prior research [30, 31]
+customises and constrains the training process to achieve
+LUT compatibility, TLMAC derives optimised LUT initialisations from state-of-the-art quantised models directly.
+
+function as both a compute engine and traditional memory [3, 7, 32].
+However, these circuits were largely tested through simulations.
+An alternative approach implements computing-in-memory functionality by leveraging the existing soft logic resources (lookup
+tables, or LUTs) [28, 30]. Thereby, the activations are provided as
+LUT inputs, while the static model weights become part of the LUT
+initialisations. More specifically, the LUTs’ logic functions yield
+the pre-calculated results of the MAC operations between a group
+of weights and all possible input combinations. This table lookup
+constitutes a memory access, while simultaneously performing
+computations. This avoids model weights from being transferred
+from BRAM or off-chip memory.
+The process of converting neural networks to LUT-based computing is depicted in Figure 1(a). To date, LUT-based computing
+works have targeted mainly binary neural networks (BNN), in which
+both weights and activations are 1-bit values. Binary weights are
+first expanded into logic functions and pruned, followed by iterative
+retraining to restore accuracy loss. However, current methods face
+two drawbacks that severely limit applicability:
+(1) Significant logic resource requirements. The neural networks
+obtained by these methods are fully unrolled, leading to high
+resource demands. As a consequence, only small BNNs are
+supported. Larger BNN models are needed for more complex
+tasks such as ImageNet classification. Unfortunately, only a
+single layer of these models could be deployed on an FPGA
+even after logic pruning [28].
+(2) Low prediction accuracy. The constraint of using small BNNs
+and logic pruning to meet the resource budget causes much
+
+lower accuracy than the state-of-the-art. The accuracy gap
+remains large even with custom retraining.
+To address these challenges, we introduce table lookup multiplyaccumulate (TLMAC), a framework to compile quantised neural
+networks into table lookups in FPGAs. The TLMAC process is illustrated in Figure 1(b). With low-bit quantisation, the number
+of unique weight values (and hence, weight patterns) is greatly
+reduced. Our framework encompasses weight group clustering
+which maps weights efficiently to lookup-based processing elements, achieving a high degree of weight reuse and parallelism.
+In addition, a routing optimisation algorithm is presented that
+arranges weight assignments between LUTs to reduce routing utilisation. As a result, TLMAC enables an entire QNN model for tasks
+as complex as ImageNet to be implemented in soft logic of an FPGA
+while maintaining original accuracy.
+
+2 RELATED RESEARCH
+2.1 Computing-in-Memory on FPGAs
+In-memory computing has garnered attention for its ability to significantly reduce energy consumption of multiply-accumulate (MAC)
+operations, which are fundamental in neural networks. Frequently,
+CIM methods are developed at the circuit or even lower device
+level [14, 33]. By requiring the fabrication of dedicated integrated
+circuits, however, those technologies are presently inaccessible for
+FPGA designers and machine learning engineers.
+Some techniques take advantage of existing logic and routing
+infrastructure in FPGA devices and employ BRAM circuits that
+maintain the interface of conventional memory blocks. ComputeCapable Block RAMs [32] adapts the BRAM to compute in-memory
+as proposed in [10]. To implement bit-serial operations close to
+the memory port, it had to add logic for serialisation and enhance
+memory cell access. CoMeFa [3] enhances both ports of dual-port
+BRAMs with write drivers and sense amplifiers. Circuits for processing elements are proposed that write input and read output data.
+Their bit-serial computation principle has also been applied to deep
+learning workloads [4]. BRAMAC [7] overcomes some of the previous implementation and performance restrictions by executing
+operations on separate dummy BRAMs. Two multiplications and
+one addition are achieved in a single memory operation, by using
+hybrid bit-serial/bit-parallel arithmetic. All these proposals require
+complex additional circuitry and are currently not commercially
+available.
+
+2.2
+
+Table Lookup-based Computing
+
+Aside from block RAM, FPGAs contain a vast amount of lookup
+tables that can implement arbitrary Boolean functions on its binary
+inputs. Their smaller size and greater number make them a good
+alternative for BRAMs in CIM designs. Binary neural networks
+are particularly well suited as the neuron model uses XNOR operations that can directly be transferred onto LUTs after unrolling the
+layers [24]. In LUTNet [30], pruning was applied and simple XNOR
+operations were transformed into Boolean functions with more
+inputs and higher complexity, significantly increasing the logic
+density. Logic Shrinkage [31] took this further by eliminating LUTs
+of low importance. Despite these optimisations, however, scalability remains an issue and FPGA resources were only sufficient to
+
+Table-Lookup MAC: Scalable Processing of Quantised Neural Networks in FPGA Soft Logic
+
+accommodate a single AlexNet layer or ResNet block, respectively.
+Furthermore, the binarisation of weights and activations still results
+in a lower accuracy compared to few-bit neural networks.
+LogicNets [28] developed a procedure for the training of quantised models whose parameters can be converted directly into a
+netlist. While they achieved a 15ns latency, only small models with
+around 1000 neurons were supported. PolyLUT [2] generalises
+LogicNets by increasing the expressiveness of the model via more
+complex neuron functions. This complexity is absorbed into the
+LUT during inference time. Both methods are, however, only applicable to small problems due to LUT resource constraints.
+Lastly, weightless neural networks incorporate lookup operations into the network architecture and training process, making
+them particularly suited for in-memory computing. The WiSARD
+network [1], for example, represents its neuron behaviour by means
+of a memory block. However, their excessive resource use obstructs
+deployment on commercial FPGA devices. In order to make the
+classification of MNIST images on a real-world FPGA feasible, Ferreira et al. [12] used hash tables which alleviated the exploding
+memory consumption. LogicWiSARD [23] converts RAM contents
+into Boolean logic functions to reduce the use of arithmetic circuits.
+In summary, existing approaches to implementing neural networks on FPGA soft logic face challenges, particularly when aiming
+for state-of-the-art accuracy with recent models. TLMAC incorporates concepts from previous BRAM and LUT-based CIM research
+to realise scalable in-memory computing on current FPGA devices.
+
+2.3
+
+Neural Network Quantisation
+
+Competitive quantisation works endeavour to approximate model
+data to fewer than 4 bits. Binary neural networks perform extreme
+quantisation to single-bit values but suffer considerable accuracy
+loss in both convolution [21, 27] and Transformer models [25].
+Conversely, low-bit QNNs maintain high accuracy by two main
+techniques. First, quantisation itself is performed in high precision,
+such as scaling [11], offsetting [6] or learned thresholding [20]. Next,
+mixed precision is common practice, where a minimal portion of the
+network with high importance is maintained at higher precision,
+such as skip connections [8] or attention modules [35].
+However, these low-bit, mixed-precision methods are not compatible with most hardware platforms, which compute in integers
+or bytes [13, 17]. While there exists low-bit custom accelerator ASIC
+chips [16, 26], such accelerators are less common, less flexible postfabrication, and not commercially available. Hence, the flexibility
+of FPGAs motivates its use for accelerating low-bit models.
+
+3
+
+TLMAC PROCESSING ELEMENT
+
+Multiply-accumulate (MAC) operations make up the bulk of computations in a neural network. Specifically, matrix multiplication
+constitutes over 90% of operations in both convolution and Transformer models. Following quantisation, these layers only involve
+low-bit integer operations. The following sections elaborate on how
+they are mapped onto lookup tables, forming TLMAC processing
+elements (PE). Each layer is processed by its dedicated PE, allowing
+for a dataflow-style accelerator architecture. In this section, we will
+discuss in general terms the options of using LUTs for MAC computations, before applying the concept to neural networks specifically.
+
+FPGA ’24, March 3–5, 2024, Monterey, CA, USA
+
+3.1
+
+Multiply-Accumulate with Lookup Tables
+
+An atomic multiply-accumulate operation used frequently in neural
+networks takes on the following general form in Equation 1 when
+applied to 𝐺 activations 𝑎𝑔 and weights 𝑤𝑔 , respectively. The result
+is a partial sum 𝑝 that, in turn, is accumulated across multiple
+sequential MAC operations.
+𝑝 = 𝑎 0 · 𝑤 0 + 𝑎 1 · 𝑤 1 + . . . + 𝑎𝐺 −1 · 𝑤𝐺 −1
+
+(1)
+
+In case of a quantised neural network, weights assume a bit
+width of 𝐵 𝑤 and activations 𝐵𝑎 . The size of the partial sum must
+be 𝐵𝑝 >= 𝐵 𝑤 + 𝐵𝑎 , but should be larger depending on 𝐺 to avoid
+overflow during accumulation. In practice, the value is determined
+by the heuristics of partial sums during training.
+The invariability of weights 𝑤 during inference allows us to employ computing-in-memory principles and encode their values into
+the truth tables stored using LUTs. Hence, a hardware implementation of the MAC operation is left with 𝐺 · 𝐵𝑎 variable input bits
+and must generate 𝐵𝑝 output bits. As we demonstrate our design
+on an AMD Xilinx Ultrascale+ FPGA, we adopt the LUT-6 lookup
+table prevalent in their configurable logic blocks [34]. The LUT-6
+maps six input bits to one output bit. In the following paragraphs,
+we explore two possible methods to arrive at the required MAC
+mapping using LUT-6.
+3.1.1 Bit-Parallel Implementation. The number of inputs and outputs of a lookup table can be increased by cascading LUT-6 primitives along the respective dimension. To generate an operation
+with 𝐵𝑝 output bits, a total of 𝐵𝑝 LUT-6 can be instantiated and the
+inputs are shared among them. Since each output bit is generated
+by a separate LUT, the number of LUTs required scales linearly
+with the output bit width. For every input bit added to the operation, the size of the truth table and, hence, the number of required
+LUT-6 doubles. We can express the number of LUT-6 required for
+an operation with 𝐺 𝐵𝑎 -bit inputs and 𝐵𝑝 outputs by Equation 2.
+𝑁 lut = 2𝐺 ·𝐵𝑎 −6 · 𝐵𝑝
+
+(2)
+
+The exponential dependency on the number and precision of
+the input activations renders a pure bit-parallel approach difficult
+to scale. If we take, as a realistic example, 4-bit wide inputs and
+10-bit wide outputs, with 𝐺 = 2 weights involved, we would require an average of 𝑁𝐺lut = 40
+2 = 20 LUTs to store a single weight.
+With ResNet-18 having over 11.1 million convolution weights, it
+would require over 200 million LUTs for the MAC operations in
+convolution layers alone. This figure surpasses the capacity of even
+the most high-resource FPGA devices available today by orders of
+magnitude, therefore making this implementation unfeasible.
+3.1.2 Hybrid Bit-Serial Implementation. In order to tackle the problem of scaling the fan-in, we transform the MAC operation into a
+input-bit-serial format. We denote a 𝐵𝑎 -bit activation value 𝑎𝑔 in its
+n
+o
+binary form as 𝑎𝑔0 , 𝑎𝑔1 , . . . , 𝑎𝑔𝐵𝑎 −1 , 𝑎𝑏𝑔 ∈ {0, 1}. The MAC operation
+in Equation 1 can be serialised according to Equation 3.
+
+𝑝=
+
+𝐵∑︁
+𝑎 −1
+𝑏=0
+
+
+
+2𝑏 𝑎𝑏0 · 𝑤 0 + 𝑎𝑏1 · 𝑤 1 + . . . + 𝑎𝑏𝐺 −1 · 𝑤𝐺 −1
+
+(3)
+
+FPGA ’24, March 3–5, 2024, Monterey, CA, USA
+
+Daniel Gerlinghoff, Benjamin Chen Ming Choong, Rick Siow Mong Goh, Weng-Fai Wong, and Tao Luo
+
+By computing the outer sum iteratively, the required number of
+input bits of the LUT hardware drops from 𝐺 · 𝐵𝑎 to only 𝐺. We
+define the constraint 𝐺 ≤ 6, which prevents the operation from
+exceeding the number of inputs on a LUT-6. LUTs are parallelised
+only along the output dimension, with the number of LUTs corresponding to the number of output bits. It can be expressed by
+Equation 4.
+
+
+
+
+𝑁 lut = 𝐵 𝑤 + log2 (𝐺) = 𝐵𝑙
+
+(4)
+
+We denote a group of 𝑁 lut LUTs cascaded at the output as a LUT
+array. Such an array produces a MAC result of width 𝐵𝑙 . That is
+enough to represent the maximum sum of 𝐺 weights each having
+a size of 𝐵 𝑤 , in case all input bits are set to 1. While the number of LUTs is independent of 𝐵𝑝 , a 𝐵𝑝 -bit adder is necessary to
+accumulate the partial sums 𝑝 between the serial iterations.
+We refer to a set of 𝐺 weights as a weight group. When choosing a
+𝐺 < 6, not all inputs of the LUT-6 are utilised. And since LUTs have
+the ability to implement any arbitrary function, these unused input
+bits can be repurposed as an additional select signal 𝑠. According to
+Equation 5, LUT arrays can store a total of 𝑁 clus different weight
+groups that can be applied mutually exclusively to the input activation bits 𝑎𝑏𝑔 . With the additional selection, 𝐺 · 𝑁 clus weights are
+stored in 𝑁 lut LUTs, significantly decreasing the LUTs-per-weight
+ratio compared to the bit-parallel implementation. Using our example from above with 4-bit weights and 𝐺 = 2, the LUT-to-weight
+5
+lut
+ratio is 𝐺 𝑁
+·𝑁 clus = 2·16 = 0.16 – a more than 100-fold reduction
+of resources. The hybrid bit-serial implementation makes table
+lookup-based computing accessible to current FPGA devices.
+𝑁 clus = 26−𝐺
+
+(5)
+
+Comparing purely bit-parallel to hybrid bit-serial implementation reveals a trade-off between area and latency. Although the first
+approach achieves single-cycle completion of the MAC operation, it
+consumes orders of magnitude more resources. Conversely, hybrid
+operation, takes 𝐵𝑎 times more cycles to finish. However, the benefit of bit-serial implementation being scalable far outweighs its cost
+in terms of reduced speed. More control over this trade-off is provided with parameter 𝐺. While a higher 𝐺 increases computational
+parallelism, more LUTs are demanded to store the weight groups.
+But matching 𝐺 with the size of weight groups already present in
+the neural network is another aspect to be considered, as shown in
+the next section.
+
+3.2
+
+Applying TLMAC to Convolution Layers
+
+The convolution operation in a neural network is used to spatially
+filter a three-dimensional feature map by sliding a convolution kernel across it. The weights are four-dimensional for the convolution
+to result in a three-dimensional feature map of same or different
+size as the input. While the convolution layer involves a deep hierarchy of loops over many dimensions, our focus in this study is
+primarily on the lowest levels of these loops, as these are the ones
+deployed on the TLMAC processing element. It is worth noting
+that dataflow optimisations at higher levels of the hierarchy remain
+a possibility, orthogonal to the TLMAC implementation, and fall
+outside the scope of this paper.
+
+𝐷𝐷𝑖𝑖
+
+𝐷𝐷𝑘𝑘
+𝟎𝟎
+
+𝐷𝐷𝑠𝑠
+
+1
+
+2
+
+3
+
+TLMAC
+PE
+act
+step
+
+psum
+
+𝐷𝐷𝑝𝑝
+
+64
+
+𝐷𝐷𝑘𝑘
+
+𝐷𝐷𝑜𝑜
+
+Figure 2: A window of 1×𝐷𝑘 with 𝐷𝑘 = 3 values from the input
+tensor are passed to the TLMAC PE along with the current
+step index 0 along the 𝐷𝑠 dimension. Using all 3 kernel rows
+in parallel, the PE produces partial sums in three rows of the
+output feature map, spanning 64 channels. While the first
+row is fully completed, other ones are pending accumulation
+with partial sums generated from values in the subsequent
+rows of the input feature map.
+
+Convolution layers use square kernel dimension of size 𝐷𝑘 × 𝐷𝑘 ,
+with the
+ most common values being 3 or 1. We define a weight group
+W = 𝑤 0, . . . , 𝑤 𝐷𝑘 −1 as a single row of a kernel. With the layer
+weights having dimensions 𝐷𝑖 and 𝐷𝑜 , representing the number of
+input and output channels, respectively, the layer contains a total
+of 𝐷𝑘 · 𝐷𝑖 · 𝐷𝑜 weight groups.
+LUT arrays are parameterised with 𝐺 = 𝐷𝑘 to handle the MAC
+operation of one kernel row, and storing up to 𝑁 clus selectable
+weight groups. To accommodate all weight groups within the layer,
+the TLMAC PE contains a total of 𝑁 arr such units, with the inputs
+signals shared among them. How exactly the weight groups are
+allocated to the LUTs will be the topic of Section 5.
+Independently, our PE is configured to produce 𝐷𝑝 parallel outputs and accumulate the partial sums over 𝐷𝑠 sequential inputs,
+whereby 𝐷𝑠 𝐷𝑝 = 𝐷𝑜 𝐷𝑖 𝐷𝑘 . The exact values for dimensions 𝐷𝑝 and
+𝐷𝑠 are, again, subject to higher-level dataflow adjustments, such as
+tiling, loop unrolling or loop interchange [22]. For this work, we
+set 𝐷𝑝 = 64 · 𝐷𝑘 . That simultaneously produces partial sums for
+all kernel rows spanning 64 output channels, based on the same
+set of 𝐷𝑘 input values. Parallelising the input channels 𝐷𝑖 is not
+possible with a single PE since additional LUT inputs would be
+required. Consequently, the sequential dimension is formed by the
+input channel dimension and the remaining fraction of 𝐷𝑜 in cases
+where it exceeds 64. Hence, 𝐷𝑠 = 𝐷𝑖 · 𝐷64𝑜 .
+Figure 2 visualises the input and output shapes and their context
+within the input and output activation tensors. The 1 × 𝐷𝑘 window
+slides across the input feature map in a row-major order, stepping
+through the 𝐷𝑠 dimension at every window position. At each of
+those steps, three output feature rows are computed in parallel.
+Once the last step is finished, the convolution operation for the first
+row is complete. The other two are buffered in a partial sum memory
+to be further accumulated when processing the input values in the
+next row below.
+From here on, we denote the format of the weights in terms
+of parallel and sequential dimensions, as opposed to input and
+output channels. For our case, the weight tensor is reshaped
+from
+
+[𝐷𝑜 , 𝐷𝑖 , 𝐷𝑘 , 𝐷𝑘 ] to a tensor of weight groups with size 𝐷𝑠 , 𝐷𝑝 , 𝐷𝑘 .
+
+Table-Lookup MAC: Scalable Processing of Quantised Neural Networks in FPGA Soft Logic
+
+Pool
+𝐺𝐺
+
+𝐵𝐵𝑎𝑎
+
+𝑁𝑁lut
+4
+3
+2
+1
+0
+
+FSM
+b
+
+a
+LUT6
+s
+
+Switches
+𝐵𝐵𝑙𝑙
+
+𝐵𝐵𝑙𝑙
+
+��� 𝑁𝑁arr
+
+𝐷𝐷𝑝𝑝
+
+a
+LUT6
+s
+
+6–𝐺𝐺
+
+Map
+
+Accumulators
+<<
+
++
+
+<<
+
++
+
+<<
+
++
+
+PSUM
+
+𝐵𝐵𝑝𝑝
+
+PSUM
+
+PSUM
+
+Map
+
+step
+
+Reduce 𝑁𝑁arr by
+clustering steps
+
+Reduce routing by
+simulated annealing
+
+Place & Route
+
+Figure 3: TLMAC processing element consisting of LUT pool,
+switches and accumulators. 𝑁 arr LUT arrays consist of LUTs
+to generate 𝑁 lut output bits. Each LUT array can store 𝑁 clus
+weight groups. Hardwired routing connects LUT outputs to
+switches that select which MAC result is to be accumulated.
+The place & route algorithms target 𝑁 arr and routing connections, respectively.
+
+4
+
+HARDWARE ARCHITECTURE
+
+In contrast to conventional accelerator designs, the lookup principle eliminates the need for weight transfers into the processing
+element. Instead, the weights are incorporated in the LUT initialisations during the compilation process and synthesised into the
+FPGA’s bitstream. Therefore, the data interface of the TLMAC PE
+only consists of input activations 𝑎, partial sum inputs/outputs 𝑝,
+and a step input. The latter indicates the current index along the
+sequential dimension, with step ∈ [0, 𝐷𝑠 − 1] (see Figure 2). A
+visualisation of the hardware architecture is provided in Figure 3.
+The PE is internally controlled by a small state machine that generates control signals, such as the current bit index 𝑏 of the bit-serial
+process. The main components include the LUT pool to compute
+partial sums for all selected weight groups, the switches to select
+the appropriate LUT result for each output, and the accumulators
+of partial sums.
+For each of the 𝐷𝑝 outputs of the processing element, an accumulator stores the partial sum value in a register of length 𝐵𝑝 .
+Before the start of the process, the high-precision partial sum values
+buffered in a block memory outside the PE are loaded into those
+registers for further accumulation. Activations 𝑎 are available at the
+inputs as 𝐵𝑎 -bit numbers. During each of the bit-serial iterations,
+one bit 𝑎𝑏𝑔 of each of the 𝐺 activations is fed into the pool, beginning
+with the LSB.
+The pool’s central component is the LUT array as detailed earlier
+in Section 3.1. The number of those arrays 𝑁 arr is determined by the
+place & route algorithm. For the LUT count 𝑁 lut within each array,
+refer back to Equation 4. Out of the six inputs of each LUT in the
+pool, 𝐺 are used for the activation bits. The remaining ones select
+the weight group being used. The selection index 𝑠 is stored in a
+
+FPGA ’24, March 3–5, 2024, Monterey, CA, USA
+
+read-only mapping memory within the pool that is addressed by the
+step value, which remains constant throughout the operation. The
+contents of this memory, i.e. which set of weight groups is selected
+during each sequential step, is decided during the compilation.
+The connections between the output of the LUTs and the accumulators are established through multiplexers. Each of them is
+linked to a specific subset of LUTs, rather than all 𝑁 arr of them.
+This routing configuration is static and optimised during place &
+route. Depending on the step input to the PE, the selection of
+the LUT array changes. A mapping associating each step with the
+corresponding selection input for each multiplexer is stored in a
+read-only memory block.
+The MUX output is shifted to the left 𝑏 times to match the powerof-two scaling of the currently selected input bit. The result is added
+to the existing high-resolution partial sum stored in the accumulator.
+After processing all 𝐵𝑎 input bits, the result is made available at the
+outputs of the TLMAC processing element.
+
+4.1
+
+System-Level Implementation
+
+Layer control loops that handle the sliding window and consider
+parameters, such as padding and kernel stride, are implemented on
+a higher level of abstraction using high-level synthesis (HLS). The
+TLMAC PEs, written in SystemVerilog, are embedded as blackbox
+modules and communicate with the rest of the design via streaming data structures (i.e., FIFOs). Those constructs are also used to
+connect other HLS components, such as layers and ResNet blocks.
+This dataflow-style architecture, along with dedicated hardware
+blocks for every layer, allows extensive pipelining and parallelism.
+Lookup operations are best suited for low-bit convolution layers.
+In addition to that, the neural network blocks employ quantisation
+functions, batch normalisation and skip connections as described
+in more detail in Section 6.1. To faithfully implement the neural
+network on the FPGA and to replicate the accuracy of the software
+implementation, those layers involve floating-point computations.
+We let HLS use the yet untapped DSP resources for that.
+
+5
+
+PLACE AND ROUTE
+
+Given a weight tensor of dimensions [𝐷𝑠 𝐷𝑝 𝐷𝑘 ] as derived in Section 3.2, its weight groups of size 𝐷𝑘 need be placed onto the LUTs
+in the TLMAC processing element. This placement is considered an
+optimisation problem that must adhere to the following hardware
+constraints:
+(1) Each LUT array can hold a maximum of 𝑁 clus weight groups
+(see Equation 5).
+(2) Access to these weight groups is exclusive, meaning that it
+is not possible to simultaneously use multiple weight groups
+stored in a single LUT array.
+(3) As the selection signal 𝑠 is shared, all LUTs use the respective
+weight group at that index 𝑠 for operation.
+Each phase of our optimisation strategy aims to achieve its own
+objective: Firstly, 𝑁 arr and, hence, the total number of LUTs is to
+be minimised. This is accomplished by identifying the steps along
+dimension 𝐷𝑠 whose weight groups can be shared and assigned
+the same index 𝑠 within the LUT arrays. Secondly, the wire connections between the LUT pool and the switches are to be reduced by
+deciding the exact location of the weight groups among the 𝑁 arr
+
+𝐷𝐷𝑠𝑠
+
+𝒲𝒲
+
+Sim. Annealing
+
+𝑁𝑁arr
+𝑪𝑪 ∈ 𝔹𝔹
+
+Clustered
+
+𝐷𝐷𝑠𝑠
+
+Involved in 𝐷𝐷𝑠𝑠 steps
+
+sequential
+
+𝐷𝐷𝑘𝑘
+
+Daniel Gerlinghoff, Benjamin Chen Ming Choong, Rick Siow Mong Goh, Weng-Fai Wong, and Tao Luo
+
+𝑁𝑁uwg
+
+𝒲𝒲
+
+Contain unique WGs
+
+𝐷𝐷𝑝𝑝
+
+parallel
+
+FPGA ’24, March 3–5, 2024, Monterey, CA, USA
+
+𝑁𝑁clus
+
+Algorithm 1: Simulated Annealing of Routing
+Input: Maximum iterations 𝐼 , Cooling rate 𝛼
+Output: Final solution Rcurrent
+Randomly place weight groups and derive R ;
+Rcurrent ← R ;
+𝑅best ← Count (Rcurrent ) ;
+// Equation 6
+for 𝑖 ← 1 to 𝐼 do
+/* Cool down the temperature
+*/
+𝐼
+𝑇 ← (𝑖+1)
+𝛼 ;
+/* Randomly pick cluster and LUT arrays
+*/
+𝑐 ← RandInt (0, 𝑁 clus ) ;
+𝑒 0 ← RandInt (0, 𝑁 arr ) ; 𝑒 1 ← RandInt (0, 𝑁 arr ) ;
+/* Swap to generate neighbouring solution */
+Rnew ← Swap (Rcurrent, 𝑐, 𝑒 0, 𝑒 1 ) ;
+𝑅new ← Count (Rnew ) ;
+/* Evaluate new solution
+*/
+
+
+𝑅best −𝑅new −1
+then
+if 𝑅new < 𝑅best or Rand(0, 1) < exp
+𝑇
+
+Figure 4: From the weight tensor with parallel and sequential dimensions, the unique weight groups are extracted. A
+binary assignment matrix C is derived that shows which of
+the unique weight groups are involved in every step along 𝐷𝑠 .
+After clustering of 𝐷𝑠 , the horizontal assignment of weights
+to their respective cluster is fixed. Simulated annealing determines the vertical assignment within 𝑁 arr LUT arrays.
+
+LUT arrays. That benefits the size of the MUXes, the width of their
+mapping memory and the level of routing congestion. A favourable
+optimisation result relies on the quantised weight tensors to have
+a substantial amount of duplicated weight groups. Our analysis in
+Section 6.1.1 reveals that this holds true for state-of-the-art quantisation techniques. The explanations in the following sections are
+accompanied by Figure 4.
+The result of the Place & Route process is the assignment of
+weight groups to the lookup tables in the TLMAC processing element. Based on that, the 64-bit LUT initialisation values are derived
+and included into the synthesis, which embeds the model weights
+into the FPGA bitstream.
+
+5.1
+
+Clustering of Sequential Dimension
+
+During each sequential step of the convolution operation, all required MAC results for the respective 𝐷𝑝 weight groups must be
+produced in parallel. That requires each of the weight groups to be
+placed in the same position of separate LUT arrays, as to satisfy
+Constraints (2) and (3). The weights along dimension 𝐷𝑠 of the
+weight tensor are accessed in sequence. They can be stored within
+the same LUT array without violating Constraint (2). However, the
+number of weight groups per array is limited by Constraint (1).
+And since it can be assumed that 𝐷𝑠 > 𝑁 clus , a method is needed
+to losslessly compress the weights along 𝐷𝑠 .
+Opposed to existing lossy weight clustering techniques that
+are used for model pruning [5], we define a cluster as a set of
+steps. The union of all weight groups associated with the steps in a
+cluster are going to be deployed on the LUT arrays under the same
+index 𝑠. With the number of clusters fixed to 𝑁 clus , our objective
+is to identify the steps in 𝐷𝑠 that share a large number of weight
+groups, as these groups only need to be stored once within their
+cluster. That reduces the size of individual clusters and, therefore,
+the overall LUT utilisation.
+We first extract all 𝑁 uwg unique weight groups in the weight
+tensor. A binary assignment matrix C ∈ B𝐷𝑠 ×𝑁uwg is constructed
+that highlights, for each step, the weight groups involved in the
+
+Rcurrent ← Rnew ;
+if 𝑅new < 𝑅best then
+𝑅best ← 𝑅new ;
+end
+end
+end
+return Rcurrent
+
+computation. In the context of clustering, C can be perceived as 𝐷𝑠
+samples residing within an 𝑁 uwg -dimensional binary space. Steps
+that use a similar set of weight groups are located closely together
+within that space.
+To assign the steps to exactly 𝑁 clus clusters, we apply spectral
+clustering This is a graph-based technique well-suited for highdimensional data and non-convex cluster shapes. It constructs an
+affinity matrix between samples by computing a graph of nearest
+neighbours, followed by a low-dimension embedding of this matrix.
+The clustering is performed on the components of the eigenvectors
+in this low-dimensional space. We chose the Cluster QR method
+as the label assignment strategy to directly extract clusters from
+eigenvectors without iterations or parameter tuning [9].
+The number of LUT arrays 𝑁 arr is determined by the cluster
+with the maximum number of unique weight groups across all
+steps within this cluster. The pool of the TLMAC PE contains a
+BRAM block storing the cluster assignments. It translates the step
+input to the respective selection value 𝑠.
+After clustering, the allocation of weight groups to specific selection indices 𝑠 is established. In which exact LUT array the weight
+groups are placed is decided during the subsequent routing reduction step.
+
+5.2
+
+Simulated Annealing for Routing Reduction
+
+The computation of a PE output involves only a subset of the weight
+groups stored in the LUT arrays. Hence, every one of the 𝑁 arr
+LUT arrays require a physical routing path to all 𝐷𝑝 switches.
+We can leverage this routing sparsity, along with the freedom to
+
+Table-Lookup MAC: Scalable Processing of Quantised Neural Networks in FPGA Soft Logic
+
+move weight groups between LUT arrays, to optimise the overall
+utilisation of routing resources. For example, if weight groups at
+distinct indices 𝑠 produce MAC results that are used by the same
+outputs, it is sensible to consolidate them into the same LUT array,
+as to reuse the wires connecting to the respective switches.
+A large number of LUT arrays and parallel outputs, however,
+results in an intractable number of possible placement combinations
+for the weight groups, making it an NP-hard problem. Additionally,
+the solution landscape exhibits a high degree of non-linearity with
+many local minima. The discrete nature of weight group placement
+prohibits the application of gradient descent or similar continuous
+optimisation techniques.
+We therefore apply the stochastic method of simulated annealing.
+Inspired by the annealing process in metallurgy, it is used to find
+approximate solutions to complex optimisation and search problems. Algorithm 1 starts with randomly assigning weight groups
+to LUT arrays. The corresponding binary routing matrix R ∈
+B𝑁arr ×𝑁clus ×𝐷𝑝 indicates if a connection exists between a weight
+group in the LUTs and any of the 𝐷𝑝 outputs. The total number of
+routes 𝑅 accounts for connections between the switches and any
+of the clusters in the LUT arrays:
+𝑅=
+
+𝐷𝑝
+𝑁
+arr ∑︁
+∑︁
+
+I (∃𝑐 : R(𝑒, 𝑐, 𝑝) ≠ 0) .
+
+(6)
+
+𝑒=1 𝑝=1
+
+I(·) denotes the indicator function that yields 1 if the expression
+is true, and zero otherwise. Over the course of many iterations 𝐼
+(typically > 105 ), R is changed randomly by swapping two weight
+groups of the same cluster 𝑐 between arrays 𝑒 0 and 𝑒 1 . The new
+solution is accepted if the energy of the system, i.e. the total number of routes, has been reduced. Occasionally, worse solutions are
+accepted to escape local minima. The likelihood of this happening depends on the temperature 𝑇 that is scheduled to be reduced
+exponentially over time. We chose a temperature decay 𝛼 = 1.4.
+Our tests show that this process can achieve a routing reduction
+of up to 50%, starting from a random weight group assignment.
+From the final assignment of weight groups to the LUT arrays, the
+static wire connections can be extracted. They are coded into the
+design files during compilation and included into the bitstream
+during hardware implementation.
+
+6
+
+EXPERIMENTAL RESULTS
+
+TLMAC capitalises on quantisation strategies developed separately
+and maps pre-trained model parameters onto the LUTs, guaranteeing equivalence between FPGA and software computations. Consequently, the accuracy reported below is consistent with the original
+quantisation papers.
+The primary benchmark of those quantisation works is ImageNet,
+a complex image classification dataset consisting of 1000 classes
+that emerged as the de facto standard for evaluating practical computer vision algorithms. Previous works on soft-logic computing
+frequently lack the scalability to support the model sizes necessary
+for ImageNet classification [2, 28]. Among the existing solutions,
+only LUTNet [30] and Logic Shrinkage [31] have reported results
+on this dataset, albeit with certain constraints.
+Our first set of experiments, hence, align with the principles
+established by LUTNet, which only unrolled and deployed a single
+
+FPGA ’24, March 3–5, 2024, Monterey, CA, USA
+
+ResNet block onto the physical FPGA. For fair comparison we adopt
+their approach and report the area and accuracy metrics using the
+same ResNet block quantised with N2UQ at varying bit widths. In
+subsequent experiments, we demonstrate the capability of TLMAC
+to accommodate all ResNet basic blocks on the FPGA, thereby
+surpassing the limitations of prior methods.
+We conducted our implementation on the AMD Xilinx Virtex
+UltraScale+ XCVU13P FPGA, operating at a clock frequency of
+200 MHz. We employed the default strategies provided by the
+Vivado toolchain for both synthesis and implementation. Energy
+consumption was estimated using the default settings in Vivado.
+
+6.1
+
+Quantised Neural Network Models
+
+We implement Nonuniform-to-Uniform Quantisation [20] as it
+is currently the most competitive low-bit model, surpassing fullprecision accuracy using only 3-bits. N2UQ combines the improved
+representational capabilities of non-uniform quantisation with the
+low computation cost of uniform quantisation using a learnable
+thresholding function. This applies to convolution layers, while
+batch normalisation, quantisation and activation functions remain
+in floating-point precision. Furthermore, the first and last layers
+are maintained at full precision as in common practice.
+To optimally leverage the low-precision capabilities of FPGAs,
+our implementation focuses on the basic blocks within ResNet-18,
+whose convolution layers are deployed on TLMAC processing elements. For floating-point layers, we take advantage of the abundant,
+still unutilised DSP slices to compute these complex operations.
+Additionally, the first convolution and the fully connected layer are
+offloaded to the host PC, capitalising on high-speed floating-point
+processing capabilities. These design partitioning decisions ensure
+efficient utilisation of available resources.
+6.1.1 Weight Redundancy in Quantised Neural Networks. Neural
+networks that were quantised down to a low bit width exhibit a
+considerable degree of weight redundancy. Even when examining
+groups of weights W, it becomes evident that layers are made up
+of a relatively small number of unique weight groups. The lines in
+Figure 5 illustrate the total number unique weight groups by layer
+in the quantised ResNet-18 basic blocks. The theoretical maximum
+number of unique weight groups, depending on the bit width and
+assuming kernel size 𝐷𝑘 = 3, is represented by dashed horizontal lines. Even for layers that reach this maximum, unique weight
+groups make up only a small portion of the total number of parameters in the layer, often fewer than 5% and less for bigger layers.
+The small number of unique weight groups has the following
+implications: Firstly, embedding all weight groups in LUTs as part
+of their truth table becomes attainable. Secondly this sparsity results in each unique weight group participating in numerous MAC
+operations within the layer. Therefore, weight groups need to be
+accessible at the time they are required for convolution.
+With TLMAC, we are able to leverage the weight redundancy
+to achieve scalability, with place & route algorithms ensuring the
+correct access to weight groups. The next sections will analyse in
+detail how the number of unique weight groups translates into LUT
+utilisation and power consumption.
+
+FPGA ’24, March 3–5, 2024, Monterey, CA, USA
+
+Daniel Gerlinghoff, Benjamin Chen Ming Choong, Rick Siow Mong Goh, Weng-Fai Wong, and Tao Luo
+ ϳ Ϭ
+
+ ϵ Ϭ
+ ϲ Ϭ
+
+ ϯ Ϭ ϳ Ϯ
+ Ϯ ϱ ϲ Ϭ
+ Ϯ Ϭ ϰ ϴ
+
+ Ϯ   ŝ ƚ Ɛ
+ ϯ   ŝ ƚ Ɛ
+ ϰ   ŝ ƚ Ɛ
+
+ ϭ ϱ ϯ ϲ
+
+ Z Ğ ŵ Ă ŝ Ŷ ŝ Ŷ Ő  Z Ž Ƶ ƚ ŝ Ŷ Ő  ; й Ϳ
+
+ E Ƶ ŵ ď Ğ ƌ  Ž Ĩ  h Ŷ ŝ Ƌ Ƶ Ğ  t Ğ ŝ Ő Ś ƚ  ' ƌ Ž Ƶ Ɖ Ɛ Nuwg  ; ů ŝ Ŷ Ğ Ɛ Ϳ
+ E Ƶ ŵ ď Ğ ƌ  Ž Ĩ  > h d   ƌ ƌ Ă Ǉ Ɛ Narr  ; ď Ă ƌ Ɛ Ϳ
+
+ ϯ ϱ ϴ ϰ
+
+ ϴ Ϭ
+
+ ϱ Ϭ
+
+ ϳ Ϭ
+
+ ϱ Ϭ
+
+ ϲ Ϭ
+
+ ϭ Ϭ Ϯ ϰ
+
+ ϰ Ϭ
+ ϱ Ϭ
+
+ ϱ ϭ Ϯ
+ Ϭ
+
+B0 L 0 B0 L 1 B1 L 0 B1 L 1 B2 L 0 B2 L 1 B3 L 0 B3 L 1 B4 L 0 B4 L 1 B5 L 0 B5 L 1 B6 L 0 B6 L 1 B7 L 0 B7 L 1
+  ů Ž Đ Ŭ    Ă Ŷ Ě  > Ă Ǉ Ğ ƌ  >  ǁ ŝ ƚ Ś ŝ Ŷ  ƚ Ś Ğ  Z Ğ Ɛ E Ğ ƚ Ͳ ϭ ϴ   Ă Ɛ ŝ Đ   ů Ž Đ Ŭ Ɛ
+
+Figure 5: Lines show the number of unique weight groups
+in convolution layers within ResNet-18’s basic blocks. The
+theoretical maximum of weight groups based on the weight
+bit width and kernel size is given by the dashed horizontal
+lines, respectively. The result of the clustering are 𝑁 arr LUT
+arrays per layer represented by the bars.
+
+6.2
+
+ ϲ Ϭ
+
+ ϭ Ϭ Ϭ
+
+ ϰ Ϭ ϵ ϲ
+
+Area and Energy Efficiency
+
+6.2.1 Logic Density. We apply clustering to the unique weight
+groups as described in Section 5.1 in order to maximise the logic
+density, while working around the constraints of the hardware
+architecture. Logic density is a metric used in [30] that is defined
+as "the number of LUTs required to construct a network able to
+achieve a particular test accuracy". In the context of clustering in
+TLMAC, it also describes the number of unique weight groups
+stored per LUT array. Recall that Equation 5 gives the maximum
+number of weight groups per LUT array as 𝑁 clus , which is 8 for
+3 × 3 convolution layers.
+The coloured bars in Figure 5 illustrate the count of LUT arrays
+𝑁 arr for each 3 × 3 convolution layer within the basic blocks. The
+actual logic density for each layer can be derived by taking the
+𝑁
+ratio 𝑁uwg
+. Additionally, the overall logic density is obtained by
+arr
+dividing unique weight groups in all blocks by the total number of
+LUT arrays. For bit widths 2, 3 and 4, the overall logic densities are
+1.01, 1.30 and 1.86, respectively.
+Although these values fall short of the theoretical maximum of
+8, clustering significantly reduces the demand for LUT resources,
+with reductions of up to 23% for 3-bit models and 46% for the 4-bit
+models. Particularly higher-precision networks benefit due to their
+high logic resource requirements. Additionally, not utilising the
+full capacity of the LUTs provides needed flexibility for routing
+optimisation to be effective. A further reduction of logic density is
+prevented by the hardware constraints listed earlier. This is especially evident in the 2-bit model, where nearly every weight group is
+utilised for MAC operations across all steps. As a result, their MAC
+results must remain continuously accessible at the pool outputs,
+making them unsuitable for mutually exclusive access.
+
+ ϰ Ϭ
+
+ Ϯ   ŝ ƚ Ɛ ͗ B0, L0
+ Ϯ   ŝ ƚ Ɛ ͗      
+ Ϯ   ŝ ƚ Ɛ ͗ B7, L1
+ Ϭ
+
+ ϱ Ϭ Ϭ Ϭ Ϭ
+
+ ϭ Ϭ Ϭ Ϭ Ϭ Ϭ
+
+ ϯ   ŝ ƚ Ɛ ͗ B0, L0
+ ϯ   ŝ ƚ Ɛ ͗      
+ ϯ   ŝ ƚ Ɛ ͗ B7, L1
+ ϰ Ϭ
+
+ Ϭ
+
+ ϱ Ϭ Ϭ Ϭ Ϭ Ϭ
+
+  Ŷ Ŷ Ğ Ă ů ŝ Ŷ Ő  / ƚ Ğ ƌ Ă ƚ ŝ Ž Ŷ Ɛ
+
+ ϰ   ŝ ƚ Ɛ ͗ B0, L0
+ ϰ   ŝ ƚ Ɛ ͗      
+ ϰ   ŝ ƚ Ɛ ͗ B7, L1
+ ϯ Ϭ
+
+ Ϭ ͘ Ϭ
+
+ Ϭ ͘ ϱ
+
+ ϭ ͘ Ϭ
+ ϭ Ğ ϲ
+
+Figure 6: Relative routing reduction obtained through simulated annealing for 2, 3 and 4-bit models. Darker lines represent larger layers in the blocks towards the end of the
+ResNet-18 model.
+
+6.2.2 Routing Reduction. The allocation of weight groups to different LUT arrays within in same cluster impacts the number of
+routing connections between the pool and the switches as detailed
+in Section 5.2. Figure 6 visualises the simulated annealing progress
+for 2, 3 and 4 bit models, starting from a random assignment of
+weight groups to LUT arrays. For each layer in the ResNet-18 basic
+blocks, we plot the percentage of remaining connections against
+the annealer iterations. Thereby, darker lines belong to the larger
+layers towards the end of the models. Is it clearly visible how simulated annealing is capable of escaping local minima in pursuit of
+reaching a global optimum.
+To optimise runtime, the total number of iterations is determined
+for each layer in proportion to its initial number of connections
+after the random assignment. Hence, the square markers in Figure 6
+not only show the final reduction along the vertical axis, but also
+indirectly reflect the absolute number of connections along the
+horizontal axis of the plot.
+Early smaller layers in the models generally have fewer connections, going hand in hand with their lower number of LUT arrays.
+A high degree of reduction down to less than 50% is achieved for
+very early and late layers. An exception are the last layers of the
+2-bit model, that requires almost complete connectivity between
+pool and switches.
+These experiments reveal the significant influence of weight
+group placement among LUT arrays on the number of wires needed
+to connect the pool outputs and the switches. Simulated annealing
+proved to be an effective tool for addressing this complex optimisation problem.
+6.2.3 Comparison with Prior Works. To put the capabilities of the
+TLMAC hardware architecture and compilation algorithms into
+
+Table-Lookup MAC: Scalable Processing of Quantised Neural Networks in FPGA Soft Logic
+
+FPGA ’24, March 3–5, 2024, Monterey, CA, USA
+
+Table 1: Classification accuracy, area requirements and power consumption for LUTNet, LogicShrinkage and different bit width
+of TLMAC. ResNet-18 models were trained to classify the ImageNet dataset. Results were obtained by implementing the sixth,
+256-channel block of these models on hardware. Deltas Δ are with regards to LogicShrinkage, the current state of the art.
+
+Architecture
+
+Bits
+
+LUTNet [30]
+
+1
+
+LogicShrinkage [31]
+TLMAC
+
+Accuracy
+
+Block Area (post-syn.)
+
+%
+
+Δ (pp)
+
+LUTs
+
+Δ(× ↓)
+
+54.87
+
+1.47
+
+1 840 666
+
+0.4
+
+Block Area (post-impl.)
+Δ(× ↓)
+
+LUTs
+—b
+
+BRAM
+
+Block Power (W)
+Dynamic
+
+—
+
+Static
+
+—
+
+1
+
+53.40
+
+0.00
+
+690 357
+
+1.0
+
+665 720
+
+1.0
+
+—
+
+2
+
+69.42a
+
+16.02
+
+54 973
+
+12.6
+
+54 716
+
+12.2
+
+79.5
+
+0.6
+
+—
+3.0
+
+3
+
+71.94a
+
+18.54
+
+112 000
+
+6.2
+
+110 391
+
+6.0
+
+97.0
+
+1.0
+
+3.0
+
+4
+
+72.88a
+
+19.48
+
+187 908
+
+3.7
+
+186 435
+
+3.6
+
+103.5
+
+3.1
+
+3.0
+
+a Accuracy as reported in [20]
+
+ / ŵ Ă Ő Ğ E Ğ ƚ  d Ž Ɖ Ͳ ϭ   ƌ ƌ Ž ƌ
+
+b Design could not fit onto target device
+
+ ϰ ϱ
+
+ > Ž Ő ŝ Đ ^ Ś ƌ ŝ Ŷ Ŭ Ă Ő Ğ
+
+ > h d E Ğ ƚ
+
+ ϰ Ϭ
+ W ƌ Ğ ǀ ŝ Ž Ƶ Ɛ  t Ž ƌ Ŭ Ɛ
+ d > D   ͕  Ϯ   ŝ ƚ Ɛ
+ d > D   ͕  ϯ   ŝ ƚ Ɛ
+ d > D   ͕  ϰ   ŝ ƚ Ɛ
+
+ ϯ ϱ
+ ϯ Ϭ
+ Ϭ ͘ Ϭ Ϭ
+
+ Ϭ ͘ Ϯ ϱ
+
+ Ϭ ͘ ϱ Ϭ
+
+ Ϭ ͘ ϳ ϱ
+
+ ϭ ͘ Ϭ Ϭ
+
+ ϭ ͘ Ϯ ϱ
+
+  ƌ Ğ Ă  ; ŝ Ŷ  D ŝ ů ů ŝ Ž Ŷ  > h d Ɛ Ϳ
+
+ ϭ ͘ ϱ Ϭ
+
+ ϭ ͘ ϳ ϱ
+
+Figure 7: Area-accuracy trade-off for TLMAC and previous
+works LUTNet [30] and LogicShrinkage [31]. TLMAC shifts
+the Pareto frontier further inward as lower error can be
+achieved with significantly smaller area.
+
+perspective, we conduct comparisons with state-of-the-art softlogic computing studies that reported findings on ImageNet classification [30, 31]. Following their experimental approach, we synthesised and implemented the sixth ResNet-18 block. This block
+comprises two convolution layers, two batch normalisation layers
+and activation functions, each having 256 channels. Additionally,
+the skip connection adds the block inputs with the output of the
+second batchnorm layer. TLMAC processing elements are instantiated for both convolution layers. As shown in Table 1, the area
+utilisation, consisting of LUTs and BRAMs, scales nearly linearly
+with the precision of weights and activations. At higher bit widths,
+the increased area utilisation is not solely attributed to the higher
+quantity of LUT arrays 𝑁 arr . As explained in Section 3.1, the size of
+each LUT array 𝑁 lut also expands to produce high-precision MAC
+results. The remaining layers are kept in floating-point precision.
+12 DSP slices are used for those operations, independent of the
+quantisation bit width.
+Comparing accuracy and area metrics with previous research
+reveals the strengths of the TLMAC approach. Because it does not
+require custom training, we can make use of state-of-the-art quantisation works to achieve supreme accuracy with neural networks
+that, in some cases, even exceeds their floating-point baseline [20].
+The accuracy naturally depends on the precision or weights and activations. LUTNet and LogicShrinkage focus on the implementation
+
+of binary neural networks, which cannot achieve the same levels
+of accuracy as their multi-bit counterparts. One might expect that
+fewer logic resources would be needed in the case of binary neural
+networks. However, Table 1 shows that TLMAC required over 12×
+fewer LUT resources for 2-bit, and 3× fewer for 4-bit networks.
+The linear relationship is also evident between power and bit
+width, consistent with the findings of [30], who previously established a strong correlation between area utilisation and power.
+Although previous works did not report their power consumption
+for ImageNet models, we can infer from this linear relationship that
+TLMAC’s power consumption is likely to be more efficient. This
+positions TLMAC outperforms previous works on all metrics.
+Another representation of the implementation results is offered
+in Figure 7. By plotting the classification error rate against the area
+efficiency, we can illustrate trade-offs. It is generally expected that
+an increase in area efficiency leads to a decrease in accuracy when
+moving along the Pareto frontier. Both previous works and TLMAC
+align with this expectation. However, TLMAC significantly shifts
+the Pareto frontier inward, reflecting the substantial improvements
+it brings over prior works.
+
+6.3
+
+Complete Network Implementations
+
+Leveraging cutting-edge quantisation schemes, it is possible to
+achieve floating-point classification accuracy with just 3 bits [20].
+TLMAC shows how this can lead to implementing the most computeintensive layers of these models entirely using soft logic in FPGAs.
+This allows TLMAC to outperform previous methods that were
+either constrained by device resource, and/or a low classification
+accuracy due to the use of binary neural networks. To push this
+further, we attempted to implement the even larger 4-bit model.
+6.3.1 Implementation Results. Figure 8 visualises the metrics postimplementation for all ResNet-18 basic blocks. The figure reveals the
+linear relationship between the model’s precision and the utilisation
+of LUTs, flip flops, and BRAMs. This observation is in line with the
+data gathered from single-block implementations.
+The lower plot in Figure 8 provides estimates of the static and
+dynamic power consumption, obtained through the Vivado power
+analysis tool. The static power consumption remains stable at
+
+FPGA ’24, March 3–5, 2024, Monterey, CA, USA
+
+Daniel Gerlinghoff, Benjamin Chen Ming Choong, Rick Siow Mong Goh, Weng-Fai Wong, and Tao Luo
+
+ Z Ğ ů Ă ƚ ŝ ǀ Ğ  W Ž Ɛ ƚ Ͳ / ŵ Ɖ ů Ğ ŵ Ğ Ŷ ƚ Ă ƚ ŝ Ž Ŷ  Z Ğ Ɛ Ž Ƶ ƌ Đ Ğ  h ƚ ŝ ů ŝ Ɛ Ă ƚ ŝ Ž Ŷ  ; й Ϳ  ; ů ŝ Ŷ Ğ Ɛ Ϳ
+ Ϭ
+
+ ϭ Ϭ
+
+ Ϯ Ϭ
+
+ ϯ Ϭ
+
+ ϰ Ϭ
+
+ ϱ Ϭ
+
+ ϲ Ϭ
+
+ ϳ Ϭ
+
+ ϴ Ϭ
+
+ ϵ Ϭ
+
+ ϭ Ϭ Ϭ
+
+ ϯ ϳ ϲ ͘ ϴ
+
+ ϭ Ŭ  > h d Ɛ
+
+ ϳ Ϭ ϲ ͘ ϭ
+ ϭ ϭ ϲ ϲ ͘ ϴ
+
+ Ϯ Ϭ ϯ ͘ ϲ
+
+ ϭ Ŭ  & ů ŝ Ɖ  & ů Ž Ɖ Ɛ
+
+ Ϯ   ŝ ƚ Ɛ
+ ϯ   ŝ ƚ Ɛ
+ ϰ   ŝ ƚ Ɛ
+
+ Ϯ ϱ ϯ ͘ ϳ
+ ϯ Ϭ Ϯ ͘ ϭ
+
+ ϳ ϴ ϱ ͘ ϱ
+
+  Z  D
+
+ ϵ ϳ ϴ ͘ Ϭ
+ ϭ Ϭ ϭ ϴ ͘ ϱ
+
+ Ϭ
+
+ ϭ Ϭ Ϭ
+
+ Ϯ Ϭ Ϭ
+
+ ϯ Ϭ Ϭ
+
+ ϰ Ϭ Ϭ
+
+ ϱ Ϭ Ϭ
+
+ ϲ Ϭ Ϭ
+
+ ϳ Ϭ Ϭ
+
+ ϴ Ϭ Ϭ
+
+ ϵ Ϭ Ϭ  ϭ Ϭ Ϭ Ϭ  ϭ ϭ Ϭ Ϭ  ϭ Ϯ Ϭ Ϭ
+
+  ď Ɛ Ž ů Ƶ ƚ Ğ  W Ž Ɛ ƚ Ͳ / ŵ Ɖ ů Ğ ŵ Ğ Ŷ ƚ Ă ƚ ŝ Ž Ŷ  Z Ğ Ɛ Ž Ƶ ƌ Đ Ğ  h ƚ ŝ ů ŝ Ɛ Ă ƚ ŝ Ž Ŷ  ; ď Ă ƌ Ɛ Ϳ
+ ϯ ͘ Ϭ
+
+ ϱ ͘ ϴ
+
+ ϯ ͘ Ϯ
+
+ ϵ ͘ Ϯ
+
+ ϯ ͘ ϳ
+
+ Ϭ
+
+(a)
+
+ Ϯ ϳ ͘ ϵ
+
+ ϱ
+
+ ϭ Ϭ
+
+ ϭ ϱ
+
+ Ϯ Ϭ
+
+ Ϯ ϱ
+
+ ϯ Ϭ
+
+ ^ ƚ Ă ƚ ŝ Đ  Ă Ŷ Ě   Ǉ Ŷ Ă ŵ ŝ Đ  W Ž ǁ Ğ ƌ   Ž Ŷ Ɛ Ƶ ŵ Ɖ ƚ ŝ Ž Ŷ  ; t Ϳ
+
+Figure 8: Above: Absolute (bars) and relative (lines) utilisation of different resources for 2, 3 and 4-bit implementations
+of all ResNet-18 basic blocks. Below: Estimations of static
+and dynamic power consumption.
+
+around 3 W for 2 and 3-bit implementations. In line with our prior
+observations, the dynamic power consumption exhibits a nearly
+linear increase in tandem with the utilisation of logic resources.
+The device maps in Figure 9 visualise the physical locations of
+hardware modules in the FPGA. Thereby, each distinct colour corresponds to one of the eight basic blocks in ResNet. For bits 2 and
+3, the placement was entirely delegated to the Vivado tool, without
+imposing additional constraints. While placement eventually succeeded and timing was met, it can be seen from maps (a) and (b)
+that layers within the same blocks are frequently spread out across
+different logic regions (SLRs). Despite connectivity between layers
+only consisting of FIFO buffers and handshake signals, a more optimal placement would likely locate the layers in close proximity to
+one another, aligning with the data flow.
+To summarise, TLMAC has facilitated the complete implementation of the 3-bit ResNet-18 in soft logic, capable of achieving
+full-precision accuracy on ImageNet.
+6.3.2 Pushing the Limits. To explore the limits of current FPGAs,
+we attempted the additional implementation of a 4-bit ResNet model
+on the Xilinx XCVU13P, one of the largest available FPGA devices to
+date. From our experiences with lower-precision implementations,
+we knew that explicitly laying out a floorplan for the hardware modules on the physical device could enhance our chances of success.
+Figure 9(c) shows purple bounding boxes (PBlocks) for each ResNet
+block that confine hardware resources to the specific areas. Our
+approach aimed to prevent the allocation of blocks across multiple
+SLRs and to ensure that the per-PBlock LUT utilisation is below
+80% for any given ResNet block.
+These design recommendations resulted in the successful synthesis and placement of the 4-bit network. Furthermore, routing for
+
+(b)
+
+(c)
+
+Figure 9: Device maps that highlight the eight basic blocks
+of ResNet in different colours. For 2 bits (a) and 3 bits (b), the
+placement was determined by Vivado alone. Placement for 4
+bits (c) required constraining the location of the blocks. Still,
+routing was unsuccessful in the areas highlighted in red.
+nets in ResNet blocks 1 to 7 was completed without issues. However, block 8 presented a challenge, with four regions experiencing
+routing congestion of level 5 that Vivado could not resolve. Those
+regions are highlighted as red boxes in Figure 9(c).
+In conclusion, TLMAC managed to reduce the logic requirements
+of the 4-bit model sufficiently to fit onto the device. The routing
+demands, however, are exceeding the limits of what today’s FPGAs
+can handle.
+
+7
+
+CONCLUSION
+
+In this paper, we presented table-lookup multiply-accumulate (TLMAC), a framework that enables the scalable deployment of quantised neural networks on the soft logic on FPGAs. By exploiting
+recent advances in network quantisation, TLMAC achieves high
+accuracy using LUT-based computing that alleviates the overhead
+costs of repeated weight transfers to compute units in more conventional paradigms. TLMAC employs a hybrid bit-serial/bit-parallel
+approach to maintain the scalability of multi-bit MAC operations.
+Furthermore, optimisation of weight group placement and routing
+through clustering and simulated annealing, respectively, enables
+weights to be densely packed into logic. As a result, it achieves fullprecision accuracy on ImageNet of 71.8%, while fitting the entire
+model in the soft logic of a single, off-the-shelf FPGA device.
+
+ACKNOWLEDGMENTS
+This work was supported by the Singapore Government’s Research,
+Innovation and Enterprise 2020 Plan (Advanced Manufacturing
+and Engineering domain) under Grant A1687b0033 and further
+by the National Research Foundation Singapore, under its Quantum Engineering Programme 2.0 (National Quantum Computing
+Hub, NRF2021-QEP2-02-P01) and funding from Agency for Science,
+Technology and Research (#21709) and IAF (IAF311014Q).
+
+Table-Lookup MAC: Scalable Processing of Quantised Neural Networks in FPGA Soft Logic
+
+REFERENCES
+[1] Igor Aleksander, Massimo De Gregorio, Felipe Maia Galvão França, Priscila
+Machado Vieira Lima, and Helen Morton. 2009. A brief introduction to Weightless
+Neural Systems. In The European Symposium on Artificial Neural Networks. 299–
+305. https://api.semanticscholar.org/CorpusID:15177925
+[2] Marta Andronic and George A Constantinides. 2023. PolyLUT: Learning Piecewise Polynomials for Ultra-Low Latency FPGA LUT-based Inference. arXiv
+preprint arXiv:2309.02334.
+[3] Aman Arora, Tanmay Anand, Aatman Borda, Rishabh Sehgal, Bagus Hanindhito, Jaydeep Kulkarni, and Lizy K John. 2022. CoMeFa: Compute-in-Memory
+Blocks for FPGAs. In 2022 IEEE 30th Annual International Symposium on FieldProgrammable Custom Computing Machines (FCCM). IEEE, 1–9.
+[4] Aman Arora, Atharva Bhamburkar, Aatman Borda, Tanmay Anand, Rishabh
+Sehgal, Bagus Hanindhito, Pierre-Emmanuel Gaillardon, Jaydeep Kulkarni, and
+Lizy K John. 2023. CoMeFa: Deploying Compute-in-Memory on FPGAs for Deep
+Learning Acceleration. ACM Transactions on Reconfigurable Technology and
+Systems (2023).
+[5] Babajide O Ayinde, Tamer Inanc, and Jacek M Zurada. 2019. Redundant feature
+pruning for accelerated inference in deep neural networks. Neural Networks 118
+(2019), 148–158.
+[6] Yash Bhalgat, Jinwon Lee, Markus Nagel, Tijmen Blankevoort, and Nojun Kwak.
+2020. Lsq+: Improving low-bit quantization through learnable offsets and better
+initialization. In Proceedings of the IEEE/CVF Conference on Computer Vision and
+Pattern Recognition Workshops. 696–697.
+[7] Yuzong Chen and Mohamed S Abdelfattah. 2023. BRAMAC: Compute-in-BRAM
+Architectures for Multiply-Accumulate on FPGAs. arXiv preprint arXiv:2304.03974
+(2023).
+[8] Jungwook Choi, Zhuo Wang, Swagath Venkataramani, Pierce I-Jen Chuang,
+Vijayalakshmi Srinivasan, and Kailash Gopalakrishnan. 2018. Pact: Parameterized
+clipping activation for quantized neural networks. arXiv preprint arXiv:1805.06085
+(2018).
+[9] Anil Damle, Victor Minden, and Lexing Ying. 2019. Simple, direct and efficient
+multi-way spectral clustering. Information and Inference: A Journal of the IMA 8,
+1 (2019), 181–203.
+[10] Charles Eckert et al. 2018. Neural cache: Bit-serial in-cache acceleration of deep
+neural networks. In ISCA. IEEE, 383–396.
+[11] Steven K Esser, Jeffrey L McKinstry, Deepika Bablani, Rathinakumar Appuswamy,
+and Dharmendra S Modha. 2020. Learned Step Size Quantization. In International Conference on Learning Representations. https://openreview.net/forum?id=
+rkgO66VKDS
+[12] Victor C Ferreira, Alexandre S Nery, Leandro AJ Marzulo, Leandro Santiago,
+Diego Souza, Brunno F Goldstein, Felipe MG França, and Vladimir Alves. 2019. A
+feasible fpga weightless neural accelerator. In 2019 IEEE International Symposium
+on Circuits and Systems (ISCAS). IEEE, 1–5.
+[13] Qing Jin, Jian Ren, Richard Zhuang, Sumant Hanumante, Zhengang Li, Zhiyu
+Chen, Yanzhi Wang, Kaiyuan Yang, and Sergey Tulyakov. 2022. F8net: Fixed-point
+8-bit only multiplication for network quantization. arXiv preprint arXiv:2202.05239
+(2022).
+[14] Seungchul Jung, Hyungwoo Lee, Sungmeen Myung, Hyunsoo Kim, Seung Keun
+Yoon, Soon-Wan Kwon, Yongmin Ju, Minje Kim, Wooseok Yi, Shinhee Han, et al.
+2022. A crossbar array of magnetoresistive memory devices for in-memory
+computing. Nature 601, 7892 (2022), 211–216.
+[15] MD Arafat Kabir, Joshua Hollis, Atiyehsadat Panahi, Jason Bakos, Miaoqing
+Huang, and David Andrews. 2023. Making BRAMs Compute: Creating Scalable
+Computational Memory Fabric Overlays. In 2023 IEEE 31st Annual International
+Symposium on Field-Programmable Custom Computing Machines (FCCM). IEEE,
+224–224.
+[16] Nahsung Kim, Dongyeob Shin, Wonseok Choi, Geonho Kim, and Jongsun Park.
+2020. Exploiting retraining-based mixed-precision quantization for low-cost
+DNN accelerator design. IEEE Transactions on Neural Networks and Learning
+Systems 32, 7 (2020), 2925–2938.
+[17] Sehoon Kim, Amir Gholami, Zhewei Yao, Michael W Mahoney, and Kurt Keutzer.
+2021. I-bert: Integer-only bert quantization. In International conference on machine
+learning. PMLR, 5506–5518.
+[18] Cecilia Latotzke, Tim Ciesielski, and Tobias Gemmeke. 2022. Design of HighThroughput Mixed-Precision CNN Accelerators on FPGA. In 2022 32nd International Conference on Field-Programmable Logic and Applications (FPL). IEEE,
+
+FPGA ’24, March 3–5, 2024, Monterey, CA, USA
+
+358–365.
+[19] Shuanglong Liu, Hongxiang Fan, Martin Ferianc, Xinyu Niu, Huifeng Shi, and
+Wayne Luk. 2021. Toward full-stack acceleration of deep convolutional neural
+networks on FPGAs. IEEE Transactions on Neural Networks and Learning Systems
+33, 8 (2021), 3974–3987.
+[20] Zechun Liu, Kwang-Ting Cheng, Dong Huang, Eric P Xing, and Zhiqiang Shen.
+2022. Nonuniform-to-uniform quantization: Towards accurate quantization via
+generalized straight-through estimation. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition. 4942–4952.
+[21] Zechun Liu, Baoyuan Wu, Wenhan Luo, Xin Yang, Wei Liu, and Kwang-Ting
+Cheng. 2018. Bi-real net: Enhancing the performance of 1-bit cnns with improved
+representational capability and advanced training algorithm. In Proceedings of
+the European conference on computer vision (ECCV). 722–737.
+[22] Yufei Ma, Yu Cao, Sarma Vrudhula, and Jae-sun Seo. 2018. Optimizing the convolution operation to accelerate deep neural networks on FPGA. IEEE Transactions
+on Very Large Scale Integration (VLSI) Systems 26, 7 (2018), 1354–1367.
+[23] Igor DS Miranda, Aman Arora, Zachary Susskind, Luis AQ Villon, Rafael F
+Katopodis, Diego LC Dutra, Leandro S De Araújo, Priscila MV Lima, Felipe MG
+França, Lizy K John, et al. 2022. LogicWiSARD: Memoryless Synthesis of Weightless Neural Networks. In 2022 IEEE 33rd International Conference on Applicationspecific Systems, Architectures and Processors (ASAP). IEEE, 19–26.
+[24] Tadej Murovič and Andrej Trost. 2019. Massively parallel combinational binary
+neural networks for edge processing. Elektrotehniski Vestnik 86, 1/2 (2019), 47–53.
+[25] Haotong Qin, Yifu Ding, Mingyuan Zhang, Qinghua Yan, Aishan Liu, Qingqing
+Dang, Ziwei Liu, and Xianglong Liu. 2022. Bibert: Accurate fully binarized bert.
+arXiv preprint arXiv:2203.06390 (2022).
+[26] Hardik Sharma, Jongse Park, Naveen Suda, Liangzhen Lai, Benson Chau,
+Joon Kyung Kim, Vikas Chandra, and Hadi Esmaeilzadeh. 2018. Bit fusion: Bitlevel dynamically composable architecture for accelerating deep neural network.
+In 2018 ACM/IEEE 45th Annual International Symposium on Computer Architecture
+(ISCA). IEEE, 764–775.
+[27] Zhijun Tu, Xinghao Chen, Pengju Ren, and Yunhe Wang. 2022. Adabin: Improving
+binary neural networks with adaptive binary sets. In European conference on
+computer vision. Springer, 379–395.
+[28] Yaman Umuroglu, Yash Akhauri, Nicholas James Fraser, and Michaela Blott. 2020.
+LogicNets: Co-designed neural networks and circuits for extreme-throughput
+applications. In 2020 30th International Conference on Field-Programmable Logic
+and Applications (FPL). IEEE, 291–297.
+[29] Stylianos I Venieris and Christos-Savvas Bouganis. 2018. fpgaConvNet: Mapping
+regular and irregular convolutional neural networks on FPGAs. IEEE transactions
+on neural networks and learning systems 30, 2 (2018), 326–342.
+[30] Erwei Wang, James J Davis, Peter YK Cheung, and George A Constantinides.
+2019. LUTNet: Rethinking inference in FPGA soft logic. In 2019 IEEE 27th Annual
+International Symposium on Field-Programmable Custom Computing Machines
+(FCCM). IEEE, 26–34.
+[31] Erwei Wang, James J Davis, Georgios-Ilias Stavrou, Peter YK Cheung, George A
+Constantinides, and Mohamed Abdelfattah. 2022. Logic shrinkage: Learned
+FPGA netlist sparsity for efficient neural network inference. In Proceedings of the
+2022 ACM/SIGDA International Symposium on Field-Programmable Gate Arrays.
+101–111.
+[32] Xiaowei Wang, Vidushi Goyal, Jiecao Yu, Valeria Bertacco, Andrew Boutros, Eriko
+Nurvitadhi, Charles Augustine, Ravi Iyer, and Reetuparna Das. 2021. Computecapable block RAMs for efficient deep learning acceleration on FPGAs. In 2021
+IEEE 29th Annual International Symposium on Field-Programmable Custom Computing Machines (FCCM). IEEE, 88–96.
+[33] Yin Wang, Hongwei Tang, Yufeng Xie, Xinyu Chen, Shunli Ma, Zhengzong
+Sun, Qingqing Sun, Lin Chen, Hao Zhu, Jing Wan, et al. 2021. An in-memory
+computing architecture based on two-dimensional semiconductors for multiplyaccumulate operations. Nature communications 12, 1 (2021), 3347.
+[34] Xilinx. 2017. UltraScale Architecture Configurable Logic Block User Guide (UG574).
+Advanced Micro Devices. https://docs.xilinx.com/v/u/en-US/ug574-ultrascaleclb
+[35] Zhewei Yao, Reza Yazdani Aminabadi, Minjia Zhang, Xiaoxia Wu, Conglong Li,
+and Yuxiong He. 2022. Zeroquant: Efficient and affordable post-training quantization for large-scale transformers. Advances in Neural Information Processing
+Systems 35 (2022), 27168–27183.
+
+

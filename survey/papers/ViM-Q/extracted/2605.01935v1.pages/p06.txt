@@ -1,0 +1,76 @@
+                                                                                      Table III: Vision Mamba model configurations.
+   Discretization Step. We employ a broadcasting architecture
+                                                                                           Attribute           Tiny    Small      Base
+to compute the discretized state transition gate Ā = exp(∆·A)
+                                                                                           Model              ViM-t    ViM-s     ViM-b
+and the input-modulated control term B̄u = (∆ · u) · B,                                    Parameters          7M      26 M      98 M
+as illustrated in Figure 7(b). For token t and channel d, the                              # Encoder blocks     24       24        24
+                                                                                           Hidden dimension    192      384       768
+scalar pair (∆t [d], ut [d]) is fetched. The product (∆u)t [d] is                          State dimension      16       16        16
+computed locally, and both ∆t [d] and (∆u)t [d] are broadcast
+                                                                          Table IV: Evaluation of ViM models across different quantization
+across NB parallel PE lanes. These lanes simultaneously                   precisions and granularities (per-channel vs. per-block).
+receive the projection slice Bt and the corresponding local                 Methods          W/A Precision    Granularity      Top 1 (%)   Top 5 (%)
+weights A. Inside the PEs, two parallel operations execute:
+                                                                                                              ViM-t
+(1) The ∆ value multiplies local A weights via an optimized
+                                                                            Baseline             FP16               —            76.07       93.01
+exponential approximation to generate the decay gate Ā. (2)                Uniform              W8A8          per-channel       75.83       92.85
+The ∆u value multiplies vector Bt to produce B̄u. This                      Uniform              W8A8           per-block        75.86       92.91
+                                                                            PoT                  W4A8          per-channel       68.18       88.58
+dataflow decouples the feature dimension D from the state                   PoT                  W4A8           per-block        70.31       89.77
+                                                                            APoT                 W4A8          per-channel       72.04       90.91
+expansion N , enabling high spatial parallelism.                            ViM-Q (Ours)         W4A8           per-block        74.23       92.00
+   Iterative State Update. Following discretization, the engine                                               ViM-s
+performs the core recurrence update:                                        Baseline             FP16               —            80.48       95.10
+                     ht = ht−1 ⊙ Ā + B̄u.                     (1)          Uniform              W8A8          per-channel       80.37       95.00
+                                                                            Uniform              W8A8           per-block        80.41       94.98
+Hidden states ht reside entirely in distributed register files. The         PoT                  W4A8          per-channel       78.04       93.92
+                                                                            PoT                  W4A8           per-block        78.78       94.32
+calculated B̄u is fused directly into a Multiply-Accumulate                 APoT                 W4A8          per-channel       78.04       94.07
+(MAC) operation with the previous state ht−1 and Ā. This                   ViM-Q (Ours)         W4A8           per-block        79.89       94.80
+
+ensures state updates occur with single-cycle latency, produc-                                                ViM-b
+
+ing the updated state tensor h ∈ RL×D×N for the next stage.                 Baseline             FP16               —            81.88       95.76
+                                                                            Uniform              W8A8          per-channel       81.86       95.75
+                                                                            Uniform              W8A8           per-block        81.83       95.75
+C. Stage 2: State Projection Engine                                         PoT                  W4A8          per-channel       81.09       95.39
+                                                                            PoT                  W4A8           per-block        81.35       95.51
+   This stage functions as a streaming reduction unit and maps              APoT                 W4A8          per-channel       80.83       95.36
+the high-dimensional hidden state back to the feature space:                ViM-Q (Ours)         W4A8           per-block        81.67       95.62
+
+                          yt = ht · Ct ,                       (2)        HLS 2025.2. These modules were integrated into the top-level
+where Ct ∈ RN is the token-dependent output weight vector                 end-to-end design using SpinalHDL 1.10.1, which generated
+streamed from off-chip memory. The updated state blocks are               the system Verilog RTL. The final logic synthesis, place-and-
+multiplied by the corresponding slices of Ct . The results are            route, and bitstream generation were completed using Vivado
+then passed through an adder tree to accumulate values across             2025.2. On-chip power consumption estimates were derived
+the state dimension, compressing the N -dimensional state into            from the post-implementation reports generated by Vivado.
+a single scalar output yt [d] for each feature channel.                      Baselines and Measurement. We benchmark ViM-Q
+                                                                          against an NVIDIA RTX 3090 GPU using FP16 and quantized
+D. Stage 3: Fused Output Generation
+                                                                          baselines at a batch size of 1. Both baselines utilize fused
+   The final stage generates the module output by applying                CUDA kernels for the parallel associative scan to accelerate
+the residual connection and gating mechanism. To minimize                 SSM recurrence. Lacking native APoT arithmetic support, the
+memory traffic and latency, we fuse these element-wise oper-              quantized GPU baseline uses a dequantization-based approach:
+ations into a single combinational pipeline. The unit accepts             compressed weights are dynamically cast back to FP16 before
+the projected features yt from Stage 2 and simultaneously                 execution on standard tensor cores. Power and latency are
+streams the original input token ut , the skip parameter D, and           recorded via the NVIDIA Management Library (NVML) and
+the gating factor zt from memory. It executes the following               averaged over ten iterations after a warm-up phase. Active chip
+composite operation in a single pass:                                     power is isolated by subtracting an estimated 50 W idle board
+                  Outt = (yt + ut ⊙ D) ⊙ zt .                  (3)        and fan power from raw measurements.
+                      VII. E XPERIMENTS                                   B. Evaluation of Quantization Scheme
+A. Experimental Setup                                                        1) Performance of Quantization Scheme: Table IV demon-
+  Algorithm. We evaluate our proposed quantization method-                strates the efficacy of our proposed quantization across the
+ology on the tiny (ViM-t), small (ViM-s), and base (ViM-b)                ViM model family. We benchmark our approach against
+ViM model variants, as detailed in Table III. We assessed their           standard uniform quantization and constrained Power-of-Two
+performance on the ImageNet-1k classification benchmark,                  (PoT) schemes. While APoT uses additive combinations,
+reporting both Top-1 and Top-5 accuracy.                                  standard PoT is restricted to single power-of-two values.
+  Hardware Implementation. The proposed accelerator was                   The results highlight the impact of quantization granularity,
+implemented on an AMD ZCU102 evaluation board. Individ-                   where per-block strategies consistently outperform per-channel
+ual hardware modules were synthesized using C++-based Vitis               approaches for all models. For ViM-t, standard 4-bit PoT quan-
+
+
+
+                                                                      6
+

@@ -1,0 +1,69 @@
+Table-Lookup MAC: Scalable Processing of Quantised Neural Networks in FPGA Soft Logic                                      FPGA ’24, March 3–5, 2024, Monterey, CA, USA
+
+
+accommodate a single AlexNet layer or ResNet block, respectively.                       3.1    Multiply-Accumulate with Lookup Tables
+Furthermore, the binarisation of weights and activations still results                  An atomic multiply-accumulate operation used frequently in neural
+in a lower accuracy compared to few-bit neural networks.                                networks takes on the following general form in Equation 1 when
+   LogicNets [28] developed a procedure for the training of quan-                       applied to 𝐺 activations 𝑎𝑔 and weights 𝑤𝑔 , respectively. The result
+tised models whose parameters can be converted directly into a                          is a partial sum 𝑝 that, in turn, is accumulated across multiple
+netlist. While they achieved a 15ns latency, only small models with                     sequential MAC operations.
+around 1000 neurons were supported. PolyLUT [2] generalises
+LogicNets by increasing the expressiveness of the model via more
+                                                                                                      𝑝 = 𝑎 0 · 𝑤 0 + 𝑎 1 · 𝑤 1 + . . . + 𝑎𝐺 −1 · 𝑤𝐺 −1             (1)
+complex neuron functions. This complexity is absorbed into the
+LUT during inference time. Both methods are, however, only appli-                          In case of a quantised neural network, weights assume a bit
+cable to small problems due to LUT resource constraints.                                width of 𝐵 𝑤 and activations 𝐵𝑎 . The size of the partial sum must
+   Lastly, weightless neural networks incorporate lookup opera-                         be 𝐵𝑝 >= 𝐵 𝑤 + 𝐵𝑎 , but should be larger depending on 𝐺 to avoid
+tions into the network architecture and training process, making                        overflow during accumulation. In practice, the value is determined
+them particularly suited for in-memory computing. The WiSARD                            by the heuristics of partial sums during training.
+network [1], for example, represents its neuron behaviour by means                         The invariability of weights 𝑤 during inference allows us to em-
+of a memory block. However, their excessive resource use obstructs                      ploy computing-in-memory principles and encode their values into
+deployment on commercial FPGA devices. In order to make the                             the truth tables stored using LUTs. Hence, a hardware implemen-
+classification of MNIST images on a real-world FPGA feasible, Fer-                      tation of the MAC operation is left with 𝐺 · 𝐵𝑎 variable input bits
+reira et al. [12] used hash tables which alleviated the exploding                       and must generate 𝐵𝑝 output bits. As we demonstrate our design
+memory consumption. LogicWiSARD [23] converts RAM contents                              on an AMD Xilinx Ultrascale+ FPGA, we adopt the LUT-6 lookup
+into Boolean logic functions to reduce the use of arithmetic circuits.                  table prevalent in their configurable logic blocks [34]. The LUT-6
+   In summary, existing approaches to implementing neural net-                          maps six input bits to one output bit. In the following paragraphs,
+works on FPGA soft logic face challenges, particularly when aiming                      we explore two possible methods to arrive at the required MAC
+for state-of-the-art accuracy with recent models. TLMAC incorpo-                        mapping using LUT-6.
+rates concepts from previous BRAM and LUT-based CIM research                            3.1.1 Bit-Parallel Implementation. The number of inputs and out-
+to realise scalable in-memory computing on current FPGA devices.                        puts of a lookup table can be increased by cascading LUT-6 prim-
+                                                                                        itives along the respective dimension. To generate an operation
+2.3     Neural Network Quantisation                                                     with 𝐵𝑝 output bits, a total of 𝐵𝑝 LUT-6 can be instantiated and the
+Competitive quantisation works endeavour to approximate model                           inputs are shared among them. Since each output bit is generated
+data to fewer than 4 bits. Binary neural networks perform extreme                       by a separate LUT, the number of LUTs required scales linearly
+quantisation to single-bit values but suffer considerable accuracy                      with the output bit width. For every input bit added to the opera-
+loss in both convolution [21, 27] and Transformer models [25].                          tion, the size of the truth table and, hence, the number of required
+Conversely, low-bit QNNs maintain high accuracy by two main                             LUT-6 doubles. We can express the number of LUT-6 required for
+techniques. First, quantisation itself is performed in high precision,                  an operation with 𝐺 𝐵𝑎 -bit inputs and 𝐵𝑝 outputs by Equation 2.
+such as scaling [11], offsetting [6] or learned thresholding [20]. Next,
+mixed precision is common practice, where a minimal portion of the                                                  𝑁 lut = 2𝐺 ·𝐵𝑎 −6 · 𝐵𝑝                          (2)
+network with high importance is maintained at higher precision,                            The exponential dependency on the number and precision of
+such as skip connections [8] or attention modules [35].                                 the input activations renders a pure bit-parallel approach difficult
+   However, these low-bit, mixed-precision methods are not com-                         to scale. If we take, as a realistic example, 4-bit wide inputs and
+patible with most hardware platforms, which compute in integers                         10-bit wide outputs, with 𝐺 = 2 weights involved, we would re-
+or bytes [13, 17]. While there exists low-bit custom accelerator ASIC
+                                                                                        quire an average of 𝑁𝐺lut = 402 = 20 LUTs to store a single weight.
+chips [16, 26], such accelerators are less common, less flexible post-
+                                                                                        With ResNet-18 having over 11.1 million convolution weights, it
+fabrication, and not commercially available. Hence, the flexibility
+                                                                                        would require over 200 million LUTs for the MAC operations in
+of FPGAs motivates its use for accelerating low-bit models.
+                                                                                        convolution layers alone. This figure surpasses the capacity of even
+                                                                                        the most high-resource FPGA devices available today by orders of
+3     TLMAC PROCESSING ELEMENT                                                          magnitude, therefore making this implementation unfeasible.
+Multiply-accumulate (MAC) operations make up the bulk of com-
+                                                                                        3.1.2 Hybrid Bit-Serial Implementation. In order to tackle the prob-
+putations in a neural network. Specifically, matrix multiplication
+                                                                                        lem of scaling the fan-in, we transform the MAC operation into a
+constitutes over 90% of operations in both convolution and Trans-
+                                                                                        input-bit-serial format. We denote a 𝐵𝑎 -bit activation value 𝑎𝑔 in its
+former models. Following quantisation, these layers only involve                                        n                         o
+low-bit integer operations. The following sections elaborate on how                     binary form as 𝑎𝑔0 , 𝑎𝑔1 , . . . , 𝑎𝑔𝐵𝑎 −1 , 𝑎𝑏𝑔 ∈ {0, 1}. The MAC operation
+they are mapped onto lookup tables, forming TLMAC processing                            in Equation 1 can be serialised according to Equation 3.
+elements (PE). Each layer is processed by its dedicated PE, allowing
+for a dataflow-style accelerator architecture. In this section, we will                               𝑎 −1
+                                                                                                     𝐵∑︁                                                      
+discuss in general terms the options of using LUTs for MAC compu-                               𝑝=           2𝑏 𝑎𝑏0 · 𝑤 0 + 𝑎𝑏1 · 𝑤 1 + . . . + 𝑎𝑏𝐺 −1 · 𝑤𝐺 −1      (3)
+tations, before applying the concept to neural networks specifically.                                 𝑏=0
+

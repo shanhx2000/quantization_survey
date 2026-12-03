@@ -1,0 +1,98 @@
+                                              LUT-LLM: Efficient Language Model Inference
+                                               with Memory-based Computations on FPGAs
+                                                                      Zifan He∗ , Shengyu Ye† , Rui Ma† , Yang Wang† and Jason Cong∗
+                                                                                           ∗ University of California, Los Angeles
+                                                                                                    † Microsoft Research
+
+                                                    Email: zifanhe1202@g.ucla.edu, {v-yeshengyu, mrui, Yang.Wang92}@microsoft.com, cong@cs.ucla.edu
+
+
+                                            Abstract—The rapid development of large language models                           Motivation 1: Growing performance
+                                                                                                                              of GPU w/ only algorithm updates
+                                                                                                                                                                                              Motivation 2: FPGA vs. GPU - Low
+                                                                                                                                                                                                 Compute but High Memory
+                                         (LLM) has greatly enhanced everyday applications. While many
+                                         FPGA-based accelerators, with flexibility for fine-grained data
+arXiv:2511.06174v2 [cs.AR] 22 Mar 2026
+
+
+
+
+                                         control, exhibit superior speed and energy efficiency compared to
+                                         GPUs, recent GPU-specific optimizations have diminished this ad-
+                                         vantage. When limited to arithmetic-based computation, FPGAs
+                                         often underperform GPUs due to their comparatively fewer com-
+                                         putational resources. To address this challenge, we exploit a key            Promising Goal: Improve LLM inference efficiency on FPGA with memory
+                                         advantage of FPGAs over GPUs: abundant distributed on-chip                   based operations to exploit the abundant and distributed on-chip memory
+                                         memory embedded among computational units. We believe that                   resources.
+                                                                                                                      High Mem. Requirement                 High Comp. Cost
+                                         shifting LLM inference from arithmetic-based to memory-based                  (e.g., activation vector             (e.g., weight VQ.)                                                   Activation-weight
+
+
+
+
+                                                                                                                                                                                           throughput
+                                                                                                                         quantization (VQ).)                                                                                          Co-VQ
+                                         computations through table lookups can improve the efficiency
+
+
+
+
+                                                                                                                                              memory
+                                                                                                                    compute
+                                         on FPGAs to compete with GPUs. However, existing methods                    cores
+
+                                         are inefficient or unable to scale and deploy language models                                                     Cannot fit on FPGA (e.g., LUT                 operational intensity
+                                         due to algorithm and architecture design limitations. This paper                                                   based Neural Accelerator w/
+                                                                                                                                                             weights hardwired on chip)
+                                                                                                                                                                                                        Contri. 1: Performance Model & New
+                                                                                                                                                                                                            Efficient Algorithm (Sec. 3)
+                                         introduces LUT-LLM1 , the first FPGA accelerator that deploy                     Challenge 1: Inefficient/Impossible
+                                         1B+ language model with memory-based computation, leveraging                      when scale to language models                                                x                                  c
+                                                                                                                              x                                        c                                bandwidth-aware parallel centroid search
+                                         vector quantization. We construct a performance model, evaluate                       bottleneck of centroid search
+                                                                                                                                     cycles                                                                                         LUTLinear
+                                         multiple quantization schemes, and identify activation-weight                                                 1    Linear          Norm
+                                                                                                                                                                                                                   cycles
+                                                                                                                                                                                                                            1
+                                         vector co-quantization as the most effective approach. To support
+
+
+
+
+                                                                                                                                                                                                                                       softmax
+                                                                                                                                                           Attention       SwiGLU
+                                         this scheme, LUT-LLM features (1) bandwidth-aware parallel                   inefficient table lookup complex orchestrations                                    efficient table
+                                                                                                                                                                                                                                spatial-temporal
+                                         centroid search to reduce decoding latency, (2) efficient 2D table                & accumulate         between operations                                           lookup              hybrid design
+                                                                                                                         Challenge 2: Additional Complexity of                                           Contri. 2: Specialized Arch. for LLM
+                                         lookups, and (3) a spatial-temporal hybrid design to reduce data                 LLMs w/ memory-based operations                                               w/ memory-based operations (Sec. 4)
+                                         caching for a higher throughput table lookup. We develop a
+                                         training recipe that converts existing models to support table
+                                                                                                               Fig. 1. Motivations and challenges of memory-based computation for LLM
+                                         lookups with high accuracy and prototype LUT-LLM for Qwen             inference on FPGA, with the corresponding solutions as the technical contri-
+                                         3 1.7B model on the AMD V80 FPGA, reducing arithmetic                 butions in LUT-LLM.
+                                         operations by 4× and achieving a 1.10 ∼ 3.29× faster generation
+                                         speed and a 3.05 ∼ 6.60× higher energy efficiency than GPUs.
+
+                                                                I. I NTRODUCTION                               highlight the growing competitiveness of GPUs in efficient
+                                                                                                               inference and suggest that sustaining FPGA’s advantages will
+                                            The advancement of LLMs has enabled a wide range of                require algorithmic and architectural innovations.
+                                         applications such as conversational chatbots [1], [2], coding            When competing with GPUs, the major challenge is that
+                                         agents [3], [4], and deep research [5] that assist our daily lives.   FPGAs often have fewer computational resources than GPU
+                                         Recently, FPGA have been widely recognized as promising               [16]–[19]. This leads to slow input processing and under-
+                                         platforms for efficient single-batch LLM inference compared           utilized memory bandwidth when FPGAs spend more time
+                                         with GPUs [6]–[8]. This covers edge scenarios such as per-            on computation than on memory access. However, FPGAs
+                                         sonal AI assistants [9], [10], smart home devices [11], and           typically provide larger amounts of distributed on-chip mem-
+                                         interactive robotics [12]. Nevertheless, the advancements in          ory units: the AMD V80 (7nm) [18] integrates 14.9× more
+                                         GPU kernel and algorithm optimization have narrowed this              on-chip memory units with a 2.5× larger capacity than the
+                                         performance gap. In particular, serving a Llama 2 7B model on         NVIDIA A100 (7nm) [19]. Therefore, shifting the computa-
+                                         a single NVIDIA A100 GPU obtains a 2.38× throughput im-               tional paradigm to memory-based computations is promis-
+                                         provement and a 3.27× energy efficiency gain when FlashAt-            ing. Prior memory-based accelerators [20]–[23] show the
+                                         tention [13], FlashDecoding [14], and quantization with GPTQ          efficiency on neural networks within 10M parameters, but face
+                                         [15] are enabled. Under these settings, GPU inference is              two challenges when deploying language models (Figure 1):
+                                         2× ∼ 6.37× faster with similar or better energy efficiency
+                                         than state-of-the-art FPGA accelerators [7], [8]. These results       • Scaling inefficiency and infeasibility (C1): direct deploy-
+                                                                                                               ment of existing methods that convert models for table lookups
+                                           1 Github: https://github.com/LUT-FPGA/LUT-LLM                       [20], [24], [25] can lead to inefficiency due to higher memory
+

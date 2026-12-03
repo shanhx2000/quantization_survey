@@ -1,0 +1,1848 @@
+HGQ-LUT: Fast LUT-Aware Training and Efficient
+Architectures for DNN Inference
+Chang Sun∗† , Zhiqiang Que‡§ , Bakhtiar Zadeh§ , Qibin Liu¶ , Kevin H. Alvarez§ , Wayne Luk§ , Maria Spiropulu†
+† California Institute of Technology, Pasadena, CA, USA,
+‡ University of Bristol, UK,
+§ Imperial College London, UK,
+
+arXiv:2604.22293v1 [cs.AR] 24 Apr 2026
+
+¶ SLAC National Accelerator Laboratory, Menlo Park, CA, USA
+
+expressive LUT-aware models infeasible to train in practice,
+severely constraining the applicability of the LAT methods. In
+addition, while state-of-the-art methods like NLA [2] allow the
+use of mixed-precision LUT configuration to improve model
+expressiveness, they often remain hardware-inefficient due to
+the requirement of non-trivial manual configuration of bitwidths in a block-wise manner. Moreover, current workflows
+rely on extensive manual intervention, custom scripts, and
+fragmented tools, especially for models requiring any nonLUT-based operations, such as for pre-processing, hindering
+rapid prototyping exploration and real-world deployment.
+
+Abstract—Lookup-table (LUT) based neural networks can
+deliver ultra-low latency and excellent hardware efficiency on
+FPGAs by mapping arithmetic operations directly onto the logic
+primitives. However, state-of-the-art LUT-aware training (LAT)
+approaches remain difficult to use in practice: they are often
+orders of magnitude slower to train than conventional networks,
+require non-trivial manual tuning for hardware efficiency, and
+lack an end-to-end workflow. This work presents HGQ-LUT1 ,
+a new LAT approach that achieves state-of-the-art hardware
+efficiency while accelerating training by over 100 times on
+modern GPUs. HGQ-LUT introduces LUT-Dense and LUT-Conv
+layers that are implemented with regular, accelerator-efficient
+tensor operations during training, which are then compiled
+into logic LUTs for hardware. By combining these layers with
+fine-grained, element-wise heterogeneous quantization (including
+zero-bit pruning) and a LUT-aware resource surrogate, HGQLUT enables the automatic exploration of accuracy-resource
+trade-offs without manual bit-width tuning. We further integrate
+HGQ-LUT into open-source toolchains, enabling unified design,
+compilation, and bit-exact verification of hybrid architectures
+that mix LUT-based with conventional arithmetic blocks. These
+features make LAT-based DNNs practical for real-world deployment, such as at the CERN Large Hadron Collider’s experiments.
+
+To address these challenges, we propose HGQ-LUT, a novel
+LUT-aware training framework that achieves state-of-the-art
+resource efficiency for FPGA-based inference while being
+orders of magnitude faster to optimize than prior state-of-theart LAT methods, achieving 197× speedups over NLA [2].
+HGQ-LUT introduces LUT-based dense and convolutional
+layers, LUT-Dense and LUT-Conv, that can be trained with
+standard tensor operations for efficient GPU execution and
+converted to logic LUTs for deployment. It combines efficient
+gradient surrogate techniques with scalable LUT configuration strategies, enabling fast and stable optimization without
+sacrificing accuracy or hardware performance. Moreover, to
+make the approach deployable and verifiable, we integrate
+HGQ-LUT into the open-source HGQ and da4ml toolchains,
+providing the first unified, end-to-end workflow for designing,
+training, and deploying hybrid neural networks that seamlessly
+integrate LUT-based blocks with conventional arithmetic units.
+This integrated framework supports co-design and verification,
+automated hardware mapping, and cross-layer optimization,
+significantly lowering the entry barrier for broader audiences.
+
+I. I NTRODUCTION
+Recent advances in LUT-based neural network inference
+have delivered remarkable hardware efficiency with ultralow latency on Field-Programmable Gate Arrays (FPGAs),
+enabling high-performance deployment of Deep Neural Networks (DNNs) in resource-constrained edge and real-time
+computing systems. By leveraging the inherent programmability and massive parallelism of FPGA lookup-table (LUT)
+primitives, LUT-aware training (LAT) approaches such as
+LUTNet [1] and the recent NeuraLUT-Assemble (NLA) [2]
+have shown promising results in achieving excellent hardware
+efficiency and ultra-low inference latency. Despite their compelling advantages, existing LAT approaches face a critical
+bottleneck: extremely slow training, which severely limits
+their practicality and scalability. For instance, current LAT
+methods have training times per batch that are more than two
+orders of magnitude slower than those of conventional neural
+networks. This overhead stems from complex differentiable
+approximations of truth tables and/or iterative reconfiguration of the connections between LUTs that require irregular
+memory access patterns. This limitation renders larger, more
+∗
+
+To the best of our knowledge, this is the first work to provide
+an end-to-end toolchain for using LUT-based neural networks
+with other arithmetic-based neural network components in one
+unified framework, enabling hybrid architectures with both
+conventional and LUT-based blocks, supporting LUT-Conv
+operations, and multi-cycle inference of LUT-based layers with
+resource reuse. The main contributions of this work are:
+A LAT approach that achieves state-of-the-art resource
+efficiency for FPGA-based inference while being orders
+of magnitude faster to train than prior LAT methods.
+• An end-to-end open-source workflow integrated with HGQ
+and da4ml, including compiler IR support for LUT
+•
+
+Corresponding author. Email: chsun@cern.ch
+
+1 Integrated in https://github.com/calad0i/HGQ2
+
+1
+
+operations, automated RTL generation, and bit-exact emulation for verification, with native support for hybrid
+LUT/arithmetic designs.
+• A comprehensive evaluation of the proposed framework.
+HGQ-LUT provides significant resource and latency improvements while maintaining model accuracy compared
+to other LAT methods when deploying on FPGAs.
+
+backpropagation. After training, the MLP is converted to a
+truth table by tracing all possible inputs and outputs and then
+realized as a logic lookup operation in RTL. In most layers,
+the connections between L-LUTs are pre-defined in a tree-like
+fashion for reduction, while trainable mapping is used between
+some pre-defined blocks to recover the accuracy loss. Due to
+the large search space for these mappings, the authors used
+dynamic scatter/gather operations for the trainable mapping.
+We identify two bottlenecks for training efficiency in NLA:
+(1) while high-fan-in L-LUTs are more expressive, they require significantly wider and deeper MLPs to approximate
+during training, leading to high computation costs; (2) the required dynamic scattering/gathering operations create irregular
+memory access patterns and suboptimal GPU utilization.
+To overcome these bottlenecks, HGQ-LUT takes a different
+approach in the design of the LUT-based layers. For (1), we
+choose to use exclusively 1-input L-LUTs (not to be confused
+with LUT primitives). Note that the number of inputs here
+refers to logical inputs, not bits. A single input is likely
+represented by multiple bits. While 1-input LUTs are less
+expressive, they can be accurately approximated by a shallow
+MLP with only one hidden layer during training, leading to
+significant training speedup.
+For (2), since there are only m × n possible mappings
+between m inputs and n outputs when using 1-input LLUTs, we may realize all possible mappings simultaneously,
+and automatically prune away the unnecessary ones during
+training via quantization. At each output node of the LUTlayer, learned reduction mappings, such as the one proposed
+in DWN [11], may be used. However, following DWN [11],
+we found that this is not necessary to recover performance
+in realistic cases, whereas a simple summation is sufficient
+to achieve good accuracy and make training and hardware
+implementation significantly more efficient. Hence, we adopt
+summation as the reduction operation in this work. Since the
+mathematical structure of such a LUT-layer is similar to that
+of a dense layer with the summation operation as reduction,
+we denote such LUT-layers as LUT-Dense layers.
+The mathematical form of LUT-Dense is shown in Eq. (1),
+where xj are the inputs, ai are the outputs, and N is the
+number of inputs.
+
+II. BACKGROUND AND R ELATED W ORK
+LUT-based neural inference exploits FPGAs’ k-input LUT
+primitives by replacing arithmetic with table lookups. Many
+studies further adopt logical LUTs (L-LUTs), i.e., learned
+multi-bit truth tables that are compiled onto FPGA LUT
+resources, enabling ultra-low latency DNN inference.
+We refer to methods that replace nonlinear neuron functions by learned multi-input LUTs and optimize the LUT
+contents during training as LUT-aware training (LAT). Early
+examples include LUTNet [1] and LogicNets [3]. More recent
+work replaces neuron computations with multi-input L-LUTs
+and compiles them into synthesizable logic, such as NeuraLUT [4] and its extensions. NeuraLUT-Assemble (NLA) [2]
+improves expressiveness by assembling sub-networks into
+higher fan-in logical functions and adopting mixed-precision
+LUTs. Other efforts study decomposition and scaling, such
+as ReducedLUT [5], PolyLUT / PolyLUT-Add [6], [7], and
+AmigoLUT [8]. Despite good hardware efficiency, practical
+adoption of LAT-based approaches is still limited by training
+cost, manual tuning, and missing unified tooling for hybrid
+design and verification. This motivates HGQ-LUT, which
+introduces fast LUT-aware training, automatic fine-grained
+accuracy-resource exploration, and end-to-end integration with
+open-source toolchains for deployable and verifiable hybrid
+LUT/arithmetic designs.
+Moreover, we term approaches that keep the trained network
+as-is but realize multiplications or matrix-vector products via
+memory-based lookup tables as LUT-based arithmetic mapping (LAM) methods. The LUT-LLM [9] and CD-LLM [10]
+methods are examples of LAM approaches, which use LUTbased arithmetic for accelerating matmul-like operations.
+III. D ESIGN AND O PTIMIZATION
+Within the LAT paradigm, we propose HGQ-LUT, a method
+to map DNN inference onto FPGA LUTs with the arithmetic
+operations predominantly mapped to logic lookup operations.
+
+(l)
+ai =
+
+N
+X
+
+(l−1)
+
+L-LUTi,j (aj
+
+)
+
+(1)
+
+j=1
+
+A. Architecture of LUT-layers
+
+We further show that such LUT-layers can approximate any
+continuous function, similar to conventional dense layers in a
+multi-layer perceptron (MLP). Consider the l-th dense layer
+(l−1)
+shown in Eq. (2), where aj
+is the activation of the j-th
+(l)
+(l)
+neuron in the previous layer, wij and bi are the weights and
+(l)
+biases of the current layer, ϕ is the activation function, and
+(l)
+ai is the i-th activation value of the current layer.
+
+
+N
+X
+(l)
+(l) (l−1)
+(l)
+ai = ϕ(l) 
+wij aj
++ bi 
+(2)
+
+While existing LAT methods, such as NLA [2], focus on
+efficiency when deployed on FPGAs, they come at the expense
+of training time, resulting in training times that are orders
+of magnitude slower than those of conventional DNNs. In
+particular, NLA uses interconnected ensembles of logic lookup
+tables [2] (L-LUTs) to replace an MLP. In NLA, an L-LUT is
+a truth table with F inputs and 1 output, with each input/output
+being a fixed-point number or binary vector. At training
+time, each L-LUT is implemented as a full-precision MLP,
+and the weights of the MLP are optimized via conventional
+
+j=1
+
+2
+
+When multiple dense layers are composed, we can redefine
+the intermediate activations such that the nonlinearity of the
+previous layer is applied to the inputs of the current layer, as
+shown in Eq. (3). This reparameterization does not change the
+function represented by the network.
+′(l)
+
+ai
+
+=
+
+N
+X
+
+
+
+′(l−1)
+(l)
+(l)
++ bi
+wij ϕ(l−1) aj
+
+Data: Xin : the input tensor, shape (..., Cin )
+Lh : number of hidden layers used in the MLPs
+realizing the L-LUTs
+qin , qout : the input/output quantizers of the L-LUTs
+W [Lh + 1]: list of weights of the MLPs
+B[Lh + 1]: list of biases of the MLPs
+σ: the activation function used in the MLPs
+use batchnorm: whether to fuse batch-normalization
+into the LUT-Dense
+Result: Xout : the output tensor, shape (..., Cout )
+′
+1 Xin ← broadcast(Xin , shape = (..., Cin , Cout , 1));
+′
+2 X ← qin (Xin );
+3 for i in Lh do
+4
+X ← einsum(...iod, iode → ...ioe, X, W [i]);
+5
+X ← σ(X + B[i]);
+
+(3)
+
+j=1
+(l)
+
+b
+
+(l)
+
+i
+, we can fully
+If we set L-LUTi,j (x) = wij ϕ(l−1) (x) + N
+recover the functionality of the dense layer using LUT-Dense,
+as Eq. (1) is now equivalent to Eq. (3). Since MLPs can
+approximate any continuous function by the universal approximation theorem [12], the LUT-Dense layer can therefore also
+approximate any continuous function. In this way, the LUTDense layer can also be regarded as a direct relaxation of
+the dense layer, where the original point-wise activation-affine
+operations are replaced by more general nonlinear mappings
+realized by L-LUTs.
+This formulation also allows for efficient GPU implementain
+tion during training. Let xin
+b,i,j,k and xb,i,j,l be the b-th sample
+in the minibatch, k-th input and l-th output of one dense layer
+inside the MLP implementing L-LUTi,j , we have
+!
+X
+xout
+wi,j,l,k xin
+(4)
+b,i,j,l = ϕ
+b,i,j,k + bi,j,l .
+
+X ← einsum(...iod, iod → ...io, X, W [−1]) +B[−1];
+if use batchnorm then
+8
+X ← batchnorm(X, axis=−1);
+
+6
+7
+
+X q ← qout (X);
+q
+10 Xout ← sum(X , axis=−2);
+11 return Xout ;
+9
+
+Algorithm 1: GPU-friendly LUT-layer Implementation
+
+IV. I MPLEMENTATION
+We build the proposed HGQ-LUT on top of the open-source
+HGQ [13] framework for algorithm-hardware co-design and
+the da4ml [15] framework for hardware-aware optimization
+as well as RTL generation. In particular, we implement the
+LUT-layer introduced in Section III-A as a new layer type in
+HGQ with optional fused batch-normalization and convolution
+variants. In da4ml, we extend the framework to support logic
+lookup operations, along with the corresponding parsers and
+RTL generators for the LUT-layers.
+
+k
+
+Assuming a contiguous memory layout, since the required
+indices are contiguous, the whole computation can be realized
+as a single, monolithic general matrix-matrix multiplication
+(GEMM) operation followed by an activation function, which
+is highly optimized on modern GPUs.
+B. Mixed-precision Quantization
+
+A. Algorithm-Hardware Co-design with HGQ
+
+Naively instantiating the LUT-layer described in Section III-A with dense connectivity and fixed-point quantization
+leads to substantial area overhead on FPGAs, as full LLUT interconnection—analogous to dense MLP weights—is
+not required to recover or maintain network performance. To
+reduce the area overhead, we adopt HGQ’s differentiable,
+element-wise heterogeneous quantizers [13] for the inputs and
+outputs of each L-LUT. Since 0-bit is natively supported in
+HGQ quantizers, pruning is automatically performed if either
+the input or output quantizer of an L-LUT is set to 0-bit. In
+particular, while it was not considered in previous works [2],
+[11], [14], using the SAT (clamp) mode of quantizers creates
+considerable hardware overhead when implemented on FPGAs, since additional comparators are required for saturation.
+To avoid this overhead, we employ WRAP-mode quantizers for
+the inputs. Conversely, SAT mode is used for the outputs of
+each L-LUT to reduce bit width. Because each L-LUT truth
+table is generated offline, saturation is resolved at compile time
+and does not require on-chip comparator logic, resulting in no
+additional hardware overhead.
+
+We implement the LUT-Dense as a new layer type in HGQ
+using einsum operations for efficient GPU implementation
+with multidimensional tensor support. Given an input tensor
+Xin of shape (..., Cin ) and an output tensor Xout of shape
+(..., Cout ), where the ellipsis denotes arbitrary leading dimensions, the LUT-layer can be implemented as a series of einsum
+operations as shown in Algorithm 1. In practice, we find
+that MLPs implementing the L-LUTs typically require only
+a single hidden layer with a tanh activation function. As this
+implementation avoids random memory access patterns and
+leverages XLA compilation [16], training speed is significantly
+improved compared to prior LUT-aware training methods. In
+the algorithm, qin and qout are the input and output HGQ
+quantizers with element-wise trainable bit-widths. W and B
+are lists of weights and biases of the MLPs realizing the LLUTs, and σ is the activation function used in the MLPs.
+When use_batchnorm is set to True, batch-normalization
+is applied before the output quantization. The final output
+is obtained by summing over the quantized outputs of the
+
+3
+
+Model Definition&Training
+
+Symbolic Tracer
+All operations lowered to DAIS
+L-LUTs are instantiated here
+
+Other layers or
+operations
+
+LUT-Layers
+
+operation retracing
+
+MLPs, or equivalently, summing over the outputs of the LLUTs in the hardware implementation. With the support of
+multidimensional tensors of the LUT-Dense layer, we further
+implement the LUT-based convolutional layer, LUT-Conv, with
+an im2col [17] operation preceding the LUT-Dense layer.
+Since HGQ relies on a differentiable resource surrogate, Effective Bit Operations (EBOPs) [13], for automatic
+quantization, we further extend the EBOPs formulation to
+support LUT-Dense. When the HGQ models are implemented with da4ml, we empirically observe that exp(0.985 ·
+log(EBOPs)) ≈ #LUTs. At the per-layer level, we approximate the resource usage as the number of LUTs.
+Consider an L-LUT with an m-bit input and an n-bit output
+implemented using LUT-X primitives, where X denotes the
+size of the FPGA LUT primitive. When m ≥ X and sufficient
+built-in multiplexers are available (e.g., F7/F8 in Xilinx 7series devices or F9 in newer architectures), the implementation requires 2m−X ×n LUT-X units. When each of the LUTX primitive supports splitting into 2X−Y smaller LUT-Y ’s, the
+condition can be further relaxed to m ≥ Y . When m < Y ,
+since the algorithm used in the backend synthesis tools to
+pack small LUTs is unknown, we heuristically approximate
+the number of LUT-Xs required as m/Y × 2Y −X × n. Hence,
+the total number of LUTs required for one L-LUT can be
+approximated as shown in Eq. (5).
+(
+2m−X × n,
+m≥Y
+(5)
+EBOPsL-LUT = m
+Y −X
+×
+2
+×
+n,
+m
+<Y
+Y
+
+Fast Emulation
+
+Fake quantization based
+
+da4ml IR (DAIS)
+
+Bit-Exact Emulation
+
+DAIS in SSA Form
+
+DAIS: Interpreter-based
+RTL: GHDL and/or verilator
+
+Operation
+
+opcode data0,1
+addr0,1 dtype
+
+I/O Config
+Metadata
+
+L-LUTs
+
+Definition
+
+content
+padding
+
+Output
+RTL/HLS Source
+
+Pipelining/retiming
+Heuristic Based
+
+tcl/Makefile
+scripts
+
+Figure 1. The overall workflow of the HGQ-LUT framework, with the LUTlayer natively supported in both HGQ and da4ml.
+Table I
+T RAINING TIME PER BATCH ( MILLISECOND ) OF HGQ-LUT AND OTHERS .
+Task
+
+Batch size
+
+JSC HLF
+JSC PLF (P32F16)
+JSC PLF (P64F16)
+TGC Muon Tracking
+
+16600
+2790
+2790
+51200
+
+HGQ-LUT
+
+HGQ
+
+Keras
+
+NLA
+
+KANELE
+
+0.833
+1.79
+3.14
+7.88∗
+
+0.645
+1.85
+4.10
+2.30
+
+0.414
+1.25
+2.76
+1.68
+
+164.
+-
+
+112.
+-
+
+∗ Results reproduced using hybrid architecture with both LUT-Dense and matmul-based layers.
+
+all other existing operations, such as the matmul-based dense
+layers or convolutional layers, can be seamlessly mixed with
+the LUT-layers to support hybrid architectures. By defining the
+model with a mixture of conventional matmul-based layers and
+LUT-layers, larger models can be supported while still benefiting from the low-latency inference of the LUT-layers, and
+the RTL conversion and hardware deployment flow remains
+exactly the same.
+Both LUT-Dense and LUT-Conv layers are natively supported in the HGQ and da4ml toolchains, enabling easy
+integration of LUT-based layers with other arithmetic-based
+layers in one unified workflow. The overall workflow is shown
+in Fig. 1: after the user first trains and validates the model
+in HGQ, the trained model is then passed to da4ml to be
+lowered into DAIS, and then emitted as Verilog or VHDL
+for hardware synthesis. Bit-exact simulation is supported at
+both the DAIS (no compilation required) and RTL levels
+(requires compilation with GHDL [18] and/or Verilator [19])
+for functional verification.
+
+B. Custom Instruction and RTL Generation
+Since da4ml’s internal representation, distributed arithmetic instruction set (DAIS) does not natively support logic
+lookup operations, we extend DAIS to include a new instruction type, L-LUT, to represent the L-LUT operations
+with an auxiliary truth-table attribute attached to the DAIS
+program. During the RTL generation phase, the tables are
+parsed and realized as logic lookup operations in Verilog or
+VHDL. In the da4ml frontend parser, the LUT-layers defined
+in HGQ are parsed and converted into a series of L-LUT
+instructions with the corresponding truth tables extracted from
+the trained model, along with the necessary quantization and
+addition/subtraction instructions.
+To further improve the ease of use of the framework, we also
+extend the DAIS interpreter to support the LUT operations,
+allowing the user to simulate the trained models in a strict
+bit-exact fashion (up to 64 bits internally) on CPUs before the
+behavioral simulation of the generated RTL projects.
+Truth table generation is performed by enumerating all
+possible input combinations of each L-LUT, passing them
+through the MLPs realizing the L-LUTs, and quantizing the
+outputs with the output quantizer. To speed up the process, all
+L-LUTs in the same LUT-layer with the same input width are
+processed in parallel within the same Einsum operations. The
+conversion time of a LUT-layer with 32 inputs and 32 outputs
+is typically around 100 ms on a modern CPU.
+Since the LUT-layers and the corresponding L-LUT instructions are fully embedded in the HGQ and da4ml toolchains,
+
+V. E VALUATION
+A. Experimental Setup
+For experimental evaluation, we compare our HGQ-LUT
+method against prior works on five datasets, including the
+OpenML and CERNBox datasets for high-level feature (HLF)
+based jet substructure classification (JSC), and the particle
+level features (PLF) based JSC dataset from Zenodo [29],
+muon tracking for the Thin Gap Chamber (TGC) detector at
+the ATLAS experiment [28], and cluster counting for particle
+identification (PID) at gas detectors based on drift chamber
+waveforms [30].
+Similar to the HGQ [13] work, we use a single training run
+to map out the Pareto frontier of validation accuracy versus
+estimated LUT utilization by sweeping the beta parameter
+with an exponential schedule during training. The beta
+parameter is a scalar factor that controls the trade-off between
+
+4
+
+Table II
+P ERFORMANCE AND RESOURCE CONSUMPTION OF THE HLF JSC MODELS .
+HLF JSC (OpenML)
+Implementation
+HGQ-LUT
+HGQ-LUT
+HGQ-LUT
+HGQ-LUT
+HGQ-LUT
+HGQ [FPGA’26] [13]
+HGQ [FPGA’26] [13]
+HGQ [FPGA’26] [13]
+QKeras [ICFPT’23] [20]b
+DWN [ICLR’24] [11]c
+QKeras [CoRR’21] [14]b
+MetaML-Pro [TRETS’26] [21]b
+KANELE [FPGA’26] [22]a
+TreeLUT [FPGA’25] [23]
+NLA [FCCM’25] [2]a
+
+Accuracy ↑
+
+Latency [cycles]
+
+LUT
+
+DSP
+
+FF
+
+Fmax [MHz]
+
+II [cycles]
+
+76.9%
+76.5%
+76.0%
+75.3%
+74.2%
+76.9%
+75.6%
+73.2%
+76.3%
+76.3%
+76.2%
+76.1%
+76.0%
+75.6%
+75.5%
+
+6 (9.2 ns)
+5 (6.5 ns)
+5 (6.4 ns)
+4 (4.7 ns)
+3 (3.0 ns)
+20 (36.3 ns)
+12 (18.6 ns)
+6 (9.1 ns)
+15 (105.0 ns)
+10 (14.4 ns)
+9 (45 ns)
+10 (50 ns)
+7 (7.1 ns)
+2 (2.7 ns)
+2 (3.6 ns)
+
+5,667
+2,295
+1,293
+616
+226
+10,182
+2,298
+366
+5,504
+6,302
+63,251
+13,042
+1,232 (1,488)
+2,234
+2,036
+
+0
+0
+0
+0
+0
+0
+0
+0
+175
+0
+38
+70
+0
+0
+0
+
+2,434
+1,145
+822
+407
+179
+10,480
+2,217
+363
+3,036
+4,128
+4,394
+N/A
+900
+347
+420
+
+649.8
+771.0
+777.0
+851.8
+984.3
+551.6
+645.2
+662.7
+> 142.9
+695.
+∼ 200
+∼ 200
+987.
+735.
+558.0
+
+1
+1
+1
+1
+1
+1
+1
+1
+2
+1
+1
+1
+1
+1
+1
+
+HLF JSC (CERNBox)
+Implementation
+HGQ-LUT
+HGQ-LUT
+HGQ-LUT
+HGQ-LUT
+HGQ-LUT
+HGQ [FPGA’26] [13]
+HGQ [FPGA’26] [13]
+HGQ [FPGA’26] [13]
+KANELE [FPGA’26] [22]a
+PolyLUT [TC’25] [6]
+NLA [FCCM’25] [2]a
+PolyLUT-Add [FPL’24] [7]
+NeuraLUT [FPL’24] [4]
+ReducedLUT [FPGA’25] [5]
+QKeras [NMI’21] [24]b
+QKeras [NMI’21] [24]b
+AmigoLUT [FPGA’25] [8]
+AmigoLUT [FPGA’25] [8]
+LogicNets [FPL’20] [3]
+
+Accuracy ↑
+
+Latency [cycles]
+
+LUT
+
+DSP
+
+FF
+
+Fmax [MHz]
+
+II [cycles]
+
+75.4%
+75.1%
+74.5%
+73.7%
+73.0%
+75.3%
+74.5%
+72.4%
+75.1%
+75.1%
+74.9%
+75.%
+75.%
+74.9%
+74.8%
+72.3%
+74.4%
+72.9%
+71.8%
+
+6 (10.1 ns)
+6 (9.0 ns)
+5 (6.0 ns)
+4 (4.4 ns)
+4 (4.2 ns)
+18 (31.1 ns)
+13 (20.4 ns)
+9 (9.9 ns)
+7 (8.1 ns)
+5 (24.6 ns)
+7 (10.3 ns)
+5 (15.9 ns)
+5 (13.6 ns)
+N/A
+11 (55 ns)
+11 (55 ns)
+5 (9.6 ns)
+5 (5.0 ns)
+5 (11.7 ns)
+
+6,042
+3,391
+1,435
+666
+460
+10,921
+3,152
+623
+5,034 (5,318)
+246,071
+8,819
+36,484
+92,357
+58,409
+39,782
+9,149
+42,742
+1,243
+37,931
+
+0
+0
+0
+0
+0
+0
+0
+0
+0
+0
+0
+0
+0
+0
+124
+66
+0
+0
+0
+
+2,438
+1,675
+903
+478
+376
+11,183
+2,941
+642
+1,917
+12,384
+2,770
+1,209
+4,885
+N/A
+8,128
+1,781
+4,717
+1,240
+810
+
+592.8
+663.1
+833.3
+914.9
+951.5
+578.4
+636.9
+905.8
+870.
+203.
+679.8
+315.
+368.
+302.8
+∼ 200
+∼ 200
+520.
+1,008.
+427.
+
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+N/A
+1
+1
+1
+1
+1
+
+a Results reproduced/corrected due to the issues mentioned in Section V-C.
+b F
+max is not provided, best estimated based on the target frequency/mentioning in the original works.
+c The results are reproduced in ref. [2] addressing the pre-processing issues.
+
+neural network performance and resource usage, where a
+larger beta leads to more compact models at the expense of
+performance. The initial and final beta values are the same
+as in [13], which are 5e-7 to 1e-3 for HLF JSC, and 2e-8
+to 3e-6 for both PLF JSC and TGC Muon Tracking. The
+optimizer used is Adam [31], and a cosine annealing with
+restarts learning rate schedule is used for all experiments.
+The best models on the Pareto frontier are then selected for
+test accuracy evaluation and hardware implementation. For all
+experiments, the validation set used for model selection during
+training is 10% of the training set, which is always strictly
+disjoint from the test set. A single NVIDIA RTX 4090 GPU
+with an Intel Core i7-13700K CPU is used for all experiments.
+
+are not yet optimized, we enabled global retiming for all designs during synthesis. No input clamping or other non-linear
+pre-processing was performed, nor needed, unless otherwise
+mentioned.
+B. Training Time Comparison
+We present the training time comparison between HGQLUT and prior works. We measure the training time per
+batch with the same hardware setup at the same batch sizes
+for each dataset. For all prior works, we use the official
+implementations provided by the authors, and measure the
+forward+backward+optimization step time in the training loop.
+Note that since the model sizes used for the same task may
+differ between different works, the time per batch may not
+be directly comparable. Nevertheless, we still consider it
+to provide a reasonable indication of the training efficiency
+of each method, and the results should be interpreted in
+conjunction with the model performance and resource usage
+achieved in the following sections. The results are shown in
+Tab. I, where we can see that HGQ-LUT achieves similar
+
+Unless otherwise stated, we use xcvu13p-flga2577-2-e as
+the target device for all experiments, as it is the one expected
+to be used for future HL-LHC upgrades at CERN. For all
+experiments, we use the out-of-context, post-routing reports
+from Vivado 2025.1 for resource and Fmax measurements. All
+designs we evaluate are generated with the da4ml toolchain’s
+Verilog flow. Since the pipelining heuristics used in da4ml
+
+5
+
+Table III
+P ERFORMANCE AND RESOURCE CONSUMPTION OF THE PLF JSC MODELS AND MUON TRACKING MODELS ON FPGA.
+PLF JSC (3 features)
+Implementation
+HGQ-LUT (GNN)
+HGQ (GNN)
+HGQ (GNN)
+DS [MLST’24] [25]a
+GNN [MLST’24] [25]a
+
+Particles
+
+Accuracy ↑
+
+Latency [cycles]
+
+LUT
+
+DSP
+
+FF
+
+Fmax [MHz]
+
+II [cycles]
+
+32
+32
+32
+32
+32
+
+78.3%
+79.2%
+78.5%
+≤ 75.9%
+≤ 75.8%
+
+11 (29.9 ns)
+24 (108.8 ns)
+20 (72.3 ns)
+26 (130 ns)
+32 (160 ns)
+
+41,594
+159,238
+80,618
+903,284
+1,162,104
+
+0
+0
+0
+434
+2,120
+
+16,402
+91,027
+42,101
+358,754
+761,061
+
+367.9
+220.5
+276.5
+∼ 200
+∼ 200
+
+1
+1
+1
+2
+3
+
+PLF JSC (16 features)
+Implementation
+HGQ [FPGA’26] [13]
+HGQ-LUT (GNN)
+HGQ [FPGA’26] [13]
+HGQ [FPGA’26] [13]
+HGQ-LUT (GNN)
+HGQ [FPGA’26] [13]
+GNN U4 [TECS’24] [26]a
+GNN U5 [TECS’24] [26]a
+GNN J4 [TECS’24] [26]a
+GNN J5 [TECS’24] [26]a
+GNN (FPL’22) [27]a
+GNN (FPL’22) [27]a
+
+Particles
+
+Accuracy ↑
+
+Latency [cycles]
+
+LUT
+
+DSP
+
+FF
+
+Fmax [MHz]
+
+II [cycles]
+
+64
+64
+64
+32
+32
+32
+50
+50
+30
+30
+50
+30
+
+82.4%
+81.0%
+80.7%
+81.5%
+80.3%
+80.2%
+80.9%
+81.2%
+78.4%
+79.9%
+80.4%
+78.7%
+
+26 (122.5 ns)
+11 (28.7 ns)
+9 (45.0 ns)
+26 (119.8 ns)
+10 (22.8 ns)
+9 (45.5 ns)
+130 (650 ns)
+181 (905 ns)
+58 (290 ns)
+181 (905 ns)
+2132 (10660 ns)
+382 (1910 ns)
+
+244,515
+39,765
+53,546
+238,255
+25,288
+48,343
+855k
+815k
+865k
+911k
+1515k
+1158k
+
+0
+0
+0
+0
+0
+0
+8,945
+8,986
+8,776
+9,833
+12,284
+11,504
+
+112,993
+19,637
+13,629
+116,039
+11,863
+10,012
+201k
+189k
+138k
+158k
+533k
+246k
+
+212.2
+383.6
+199.9
+217.1
+438.4
+197.7
+∼ 200
+∼ 200
+∼ 200
+∼ 200
+∼ 200
+∼ 200
+
+1
+1
+1
+1
+1
+1
+100
+150
+30
+150
+650
+400
+
+Muon tracking
+Implementation
+
+Resolution ↓
+
+Latency [cycles]
+
+LUT
+
+DSP
+
+FF
+
+Fmax [MHz]
+
+II [cycles]
+
+HGQ-Hybrid
+HGQ-Hybrid
+HGQ-Hybrid
+HGQ [FPGA’25] [13]
+HGQ [FPGA’25] [13]
+HGQ [FPGA’25] [13]
+QKeras [NIMA’23] [28]a
+QKeras [NIMA’23] [28]a
+QKeras [NIMA’23] [28]a
+
+1.90 mrad
+2.03 mrad
+2.28 mrad
+1.90 mrad
+2.03 mrad
+2.38 mrad
+1.95 mrad
+2.04 mrad
+2.45 mrad
+
+5 (30.8 ns)
+4 (24.5 ns)
+4 (24.3 ns)
+8 (47.4 ns)
+6 (35.2 ns)
+5 (28.7 ns)
+17 (106.3 ns)
+13 (81.3 ns)
+10 (62.5 ns)
+
+30,612
+19,627
+14,549
+41,830
+25,716
+14,789
+37,867
+54,638
+28,526
+
+0
+0
+0
+0
+0
+0
+1,762
+324
+24
+
+5,747
+3,157
+2,001
+10,061
+3,455
+3,091
+8,443
+6,525
+2,954
+
+162.2
+163.1
+164.6
+168.9
+170.3
+174.1
+> 160
+> 160
+> 160
+
+1
+1
+1
+1
+1
+1
+1
+1
+1
+
+a F
+max is not provided, best estimated based on the target frequency/mentioning in the original works.
+
+training time as plain HGQ [13], which is two orders of
+magnitude faster than NLA [2]. Since the prior LAT methods
+were not evaluated on the other tasks in the literature, and
+no native multi-dimensional tensor support was provided in
+their implementations, we do not include the training time
+comparison for the other tasks here.
+In the table, the training time reported for HGQ-LUT for
+the Muon Tracking task uses the hybrid architecture with both
+LUT-Dense and matmul-based layers, as later described in
+Section V-E. If using only LUT-Dense layers, the training time
+per batch would be around 56.7 ms.
+
+efforts, including vanilla HGQ, other neural networks based
+approaches, LUT-based approaches, decision forests, and symbolic models on the two HLF JSC datasets in Tab. II, and visualize the accuracy versus LUT consumption in Fig. 2 with both
+reported values from the original works and our reproduced
+results or numbers with corrections when necessary. In terms
+of accuracy and LUT-usage trade-off, HGQ-LUT outperforms
+all prior works on both datasets and achieves the best Pareto
+frontier, with a larger advantage in the low LUT region. HGQLUT also demonstrates significant latency reduction compared
+to the plain HGQ baseline, bringing latency down to a level
+similar to that of other LUT-based approaches, while still
+maintaining higher accuracy and lower LUT usage.
+During our investigation, we found several issues in the
+prior works that lead to unfair comparisons that should be
+highlighted and corrected for the future research in this area. In
+particular, (1) for both NLA [2] and KANELE [22], the authors
+used the test set for validation directly during training and
+selected the best model over all epochs. (2) The design skipped
+the required input clamping in the hardware implementation.
+This operation has an overhead of a few hundred LUTs with
+minor impact on latency. While this was also done in earlier
+works such as [14], [24], [32], it was negligible due to the
+large firmware sizes. However, since the reported utilization
+can be lower than 2k LUTs in NLA and KANELE, the
+
+C. JSC HLF
+Both the OpenML and CERNBox variants of the dataset
+are used for high-level feature (HLF) based jet substructure
+classification (JSC). Each contains 16 features extracted from
+reconstructed jets in proton-proton collisions, with five-class
+labels corresponding to different originating particles of the jet:
+quark, gluon, W, Z, and top. The metric to evaluate the model
+performance is the overall classification accuracy, defined by
+the argmax of the model outputs.
+For this task, we use a two-layer architecture with 20- and 5dimensional HGQ-LUT layers, with fused batch normalization
+enabled for the first layer. We compare the performance
+of the models trained with HGQ-LUT against various prior
+
+6
+
+Conventional HGQ HGQ-LUT
+(50, 3)
+
+size: 3
+chout: 1
+
+Flatten
+
+Hard Tanh
+
+Input 1 Conv1D
+
+(50, 2)
+
+size: 3
+chout: 1
+
+Flatten
+
+Input 3 Conv1D
+Flatten
+
+LUT-Dense
+out: 24
+
+Hard Tanh
+Dense
+out: 50
+
+LUT-Dense
+out: 24
+
+LUT-Dense
+out: 24
+
+(1,)
+
+(50, 2)
+
+size: 3
+chout: 1
+
+out: 50
+
+out: 50
+
+Hard Tanh
+
+Input 2 Conv1D
+
+Dense
+Dense
+
+Output
+
+Figure 3. The hybrid architecture used for TGC Muon Tracking task with
+matmul-based dense layers (Plain HGQ) and LUT-Dense layers (HGQ-LUT).
+
+Figure 2. Accuracy versus LUT usage of the HLF JSC models on the
+OpenML and CERNBox datasets. Pareto frontiers are plotted by connecting
+the points from the same work when available. Designs with circle markers
+use only LUTs, and designs with pentagon markers use both LUTs and
+DSPs. Our designs are marked as ”X” and use only LUTs. For NLA [2]
+and KANELE [22], we show the reproduced/corrected results in solid points
+and the originally reported results in transparent points.
+
+dataset directly. We use the same model architecture as in the
+JEDI-Linear [35] work, but replacing all EinsumDense layers
+with our LUT-Dense layers. Since the original hidden dimension of 64 in the EinsumDense layers in the graph architecture
+is found to lead to excessive training time, we further reduce
+all hidden layer dimensions to 8 in our experiments. The
+results are compared against various prior efforts in Tab. III,
+showing that HGQ-LUT is able to achieve superior latency
+and resource efficiency compared to the vanilla matmul-based
+HGQ or other neural network based approaches, while lagging slightly behind in terms of absolute maximum accuracy
+achieved, albeit only by less than 1.5%, potentially due to the
+reduced model dimensionality.
+
+overhead becomes significant. We also notice that (3) the
+works used unregistered outputs of the top module for outof-context synthesis with global retiming enabled, leading to
+missing timing paths in the reports and hence over-optimistic
+Fmax estimations. (4) NLA used un-seeded shuffling on the
+OpenML dataset, leading to ∼ 80% of the samples used
+for test accuracy reporting were used previously in training.
+These findings can be validated independently with the official
+implementations provided by the authors [33], [34]. For NLA,
+we used the official implementations provided with the above
+issues address (10% validation split, proper seeding, input
+clamping, and registered outputs) and reproduced the results.
+For KANELE [22], due to time constraints, we only estimate
+the LUT usage overhead from (3) to be the same as that of
+NLA [2], and include the estimated LUT consumption with the
+overheads in LUTs added to the reported results, while keeping
+the potentially overestimated accuracies and Fmax values as-is.
+
+E. TGC Muon Tracking
+We compare the performance of HGQ-LUT on the TGC
+muon tracking dataset from Ref. [28], which contains simulated hits from muons passing through the TGC detector at the
+ATLAS experiment. Each sample contains 7×50 bits extracted
+from the detector hits, with a regression target of the incident
+muon angle. The metric to evaluate the model performance is
+the mean squared error between the predicted and true angles
+with a cut-off at 30 mrad [28].
+We found that using only LUT-Dense layers for this task
+would lead to significant accuracy degradation, potentially due
+to the high input dimension with low information content per
+feature: since each input is binary and we require L-LUTs to
+have only one input, the use of LUT-Dense-like layers may
+be inefficient for layers where low information content per
+feature is present. By using a hybrid architecture, we are able
+to achieve good accuracy while still benefiting from the lowlatency inference of the LUT-Dense layers. Hence, for this
+task, we use a hybrid architecture with both LUT-Dense and
+matmul-based dense layers, where the feature-extraction part
+is realized with conventional dense layers, and the final dense
+output head is realized with LUT-Dense layers to achieve the
+best latency and resource efficiency, as shown in Fig. 3.
+With the hybrid architecture, we are able to achieve the same
+accuracies as the vanilla HGQ baseline with approximately
+1/3 lower latency and 1/4 lower LUT utilization, as shown in
+Tab. III, demonstrating the advantage of HGQ-LUT for lowlatency, resource-efficient inference on FPGAs.
+
+D. JSC PLF
+We further evaluate the performance of HGQ-LUT on the
+particle-level feature (PLF) based JSC dataset from Zenodo [29], which contains low-level, per-particle features of
+reconstructed jets in proton-proton collisions. Each sample
+contains up to 200 particles, each with 16 features, and the
+same five-class labels as in the HLF JSC datasets. When less
+than 200 particles are present, zero-padding is used. The inputs
+are hence arrays of shape (N , F ), where N is the number
+of particles and F is the number of features per particle. In
+this work, we evaluate the performance of HGQ-LUT with
+N = 32, F = 16, N = 64, F = 16, and N = 32, F = 3
+variants of the dataset. For the F = 3 variants, only the three
+kinematic features, pT , η, and ϕ are used for each particle,
+and we remove all particles with pT < 2 GeV to simulate
+the effect of detector thresholds, following [25]. The metric to
+evaluate the model performance is the same as the HLF JSC
+task, namely the overall classification accuracy defined by the
+argmax of the model outputs.
+Due to the high input dimension and complexity of the
+dataset, prior LUT-based efforts are unable to handle this
+
+7
+
+Input: (20,) / clock
+
+Input: (3000,)
+
+F. Particle Identification for Gaseous Detectors
+
+Output
+Accumlator
+
+RST
+
+Registered Signal
+
+[1]
+
+Pipelined Processing Block
+
+[16]
+
+[1]
+
+Wire
+
+[16]
+
+[1]
+
+[8]
+
+[1]
+
+[8]
+
+[1]
+
+LookUp
+
+[16]
+
+[1]
+
+[8]
+
+[16]
+
+[1]
+
+[0,150]
+counter
+
+[16]
+
+[16]
+
+[1]
+[1]
+
+[8]
+
+[8]
+
+[8]
+
+[1]
+
+[16]
+
+Einsum
+Dense
+
+[16]
+
+LUT-Dense
+
+[20]
+
+[16]
+
+LUT-Dense
+
+[16]
+
+LUT-Conv
+
+[20]
+
+[8]
+
+[8]
+
+[8]
+
+Conv
+
+[20]
+
+Shi� Register
+
+[20]
+
+We evaluate our lookup-table (LUT)-based method using a
+drift chamber waveform dataset [36] from Ref. [30] designed
+for particle identification (PID) via cluster counting at the
+proposed Circular Electron Positron Collider (CEPC) [37],
+[38] experiment. Each input of the dataset is a simulated
+waveform sampled at 1.5 GSa/s with a total length of 3000
+samples. Each sample in a waveform has a ground-truth label
+of whether it corresponds to the arrival of a primary ionization
+cluster, and the goal is to count the total number of primary
+ionization clusters in each waveform that is needed for PID.
+The waveforms in the dataset represent the idealized continuous output of the front-end readout. In our evaluation,
+we digitize the waveforms to 12 bits fixed-point format
+ap_ufixed<3,9>. As the frontend analog-to-digital converter in real hardware implementations would have a limited
+dynamic range, we include a pre-processing step to clamp the
+input waveforms to [0, 23 − 2−9 ] before digitization that is
+not realized in the hardware implementation.
+The dataset contains two classes of test samples, corresponding to two particle species, kaons and pions, each
+simulated under seven different kinematic conditions. The
+performance is evaluated per condition using the separation
+µ(N )−µ(N )
+power (S) as defined in Ref. [30]: S = [σ(Nkk)+σ(Np p)]/2 ,
+where µ(N ) and σ(N ) are the mean and standard error of N
+evaluated over samples in each condition, and the subscripts
+k and p denote kaons and pions, respectively.
+Since the data acquisition system is limited to about 256 bits
+per cycle and each sample uses 12 bits, we assume 20 samples
+are fetched in parallel per cycle. This gives an initiation
+interval of 150 clock cycles plus 1 cycle of synchronization
+overhead per waveform at 75 MHz. The network is trained to
+regress the number of primary ionization clusters within each
+20-sample window from 60 input samples, and the final count
+is obtained by accumulating the outputs over all windows.
+Since the inputs have a large bit-width, we find that feeding
+them into the LUT-layers directly leads to excessive area usage. Instead, we first use one conventional convolutional layer
+with matmul-based operations to project each 20-sample patch
+input into a lower dimension with 8 features, followed by three
+LUT-Conv layers to obtain a resource-efficient model. At the
+end of the network, we use an extra time-dependent lookuptable to weight the importance of the outputs at different time
+steps before the accumulation. The overall architecture for
+training and FPGA-based inference is shown in Fig. 4.
+We directly train a single model with a fixed beta value
+of 1e-7 since the objective is to achieve the best possible
+separation power within a LUT budget of under 10k LUTs for
+embedded FPGA deployment. The resulting separation power
+at different particle momenta is shown in Fig. 5, while using
+6813 LUTs, 1 DSP, no BRAMs, 903 FFs, with a Fmax of
+122.1 MHz, a latency of 154 and II of 151 cycles from out-ofcontext place and route reports. We show that with HGQ-LUT,
+we achieve separation power superior to the traditional offline
+reconstruction method in the online FPGA deployment setting,
+
+[20]
+
+Output: (1,) / 151 clock
+
+Output: (150,)
+
+Figure 4. The overall network architecture used for the CEPC gas detector
+PID task during training (left) and FPGA-based inference (right).
+4.25
+
+HGQ-LUT
+Oﬀline ML (LSTM)
+Traditional
+
+Separation Power
+
+4.00
+3.75
+3.50
+3.25
+3.00
+2.75
+6
+
+8
+
+10
+
+12
+
+14
+
+Momentum (GeV/c)
+
+16
+
+18
+
+20
+
+Figure 5. Separation power at different particle momenta for the HGQ-LUT
+model compared to the prior works.
+
+albeit still below the large LSTM model from Ref. [30] that
+is impractical for hardware deployment.
+VI. C ONCLUSION
+This paper proposes HGQ-LUT, a novel LUT-based neural
+network architecture and training method for efficient FPGA
+implementation. By introducing the new LUT-Dense and LUTConv layers into the HGQ and da4ml frameworks, we enable
+efficient training and streamlined hardware development of
+LUT-based neural networks. Extensive experimental evaluation on various high-energy-physics-related tasks demonstrates
+that HGQ-LUT achieves state-of-the-art accuracy and resource
+efficiency trade-offs. Simultaneously, HGQ-LUT significantly
+reduces training time compared to prior LUT-based training
+methods by over 100 times, enabling the practical use of
+LUT-based neural networks for previously intractable highdimensional tasks. HGQ-LUT not only opens up new possibilities for deploying efficient neural networks on FPGAs for
+real-time data processing in resource- and latency-constrained
+applications, it also provides a novel basis for next-generation
+LAT tools for machine learning acceleration. Future work will
+explore extending HGQ-LUT to broader model architectures,
+such as transformers [39], [40], and developing more efficient
+mappings across different FPGA resources [10] and platforms.
+Acknowledgement. Partial support from the United States
+DoE (grant numbers DE-SC0011925, DE-FOA-0002705),
+NSF (grant numbers PHY240298, PHY2117997), United
+Kingdom EPSRC (grant numbers UKRI256, EP/V028251/1,
+EP/N031768/1, EP/S030069/1, and EP/X036006/1), KIAT,
+Intel, and AMD is acknowledged.
+
+8
+
+R EFERENCES
+
+devices,” CoRR, vol. abs/2103.05579, 2021. [Online]. Available:
+https://arxiv.org/abs/2103.05579
+[15] C. Sun, Z. Que, V. Loncar, W. Luk, and M. Spiropulu, “da4ml:
+Distributed arithmetic for real-time neural networks on fpgas,” 2025.
+[Online]. Available: https://arxiv.org/abs/2507.04535
+[16] A. Sabne, “Xla : Compiling machine learning for peak performance,”
+2020.
+[17] K. Chellapilla, S. Puri, and P. Simard, “High Performance Convolutional
+Neural Networks for Document Processing,” in Tenth International
+Workshop on Frontiers in Handwriting Recognition, G. Lorette, Ed.,
+Université de Rennes 1. La Baule (France): Suvisoft, Oct. 2006,
+http://www.suvisoft.com. [Online]. Available: https://inria.hal.science/
+inria-00112631
+[18] T. Gingold and et al, “GHDL: Open-source analyzer, compiler and
+simulator for VHDL.” [Online]. Available: https://ghdl.github.io/ghdl/
+[19] W. Snyder, P. Wasson, D. Galbi, and et al, “Verilator,” 2025, if you use
+this software, please cite it using the metadata from this file. [Online].
+Available: https://verilator.org
+[20] B. Ramhorst, G. A. Constantinides, and V. Loncar, “Fpga resourceaware structured pruning for real-time neural networks,” 2023. [Online].
+Available: https://arxiv.org/abs/2308.05170v1
+[21] Z. Que, J. G. F. Coutinho, C. Guo, H. Fan, and W. Luk, “MetaMLPro: Cross-Stage Design Flow Automation for Efficient Deep Learning
+Acceleration,” ACM Transactions on Reconfigurable Technology and
+Systems, 2026 (Accepted).
+[22] D. Hoang, A. Gupta, and P. Harris, “KANELÉ: Kolmogorov-Arnold
+Networks for Efficient LUT-based Evaluation,” in Proceedings of the
+2026 ACM/SIGDA International Symposium on Field-Programmable
+Gate Arrays, ser. FPGA ’26. New York, NY, USA: Association for
+Computing Machinery, 2026. [Online]. Available: https://doi.org/10.
+1145/3748173.3779202
+[23] A. Khataei and K. Bazargan, “Treelut: An efficient alternative
+to deep neural networks for inference acceleration using gradient
+boosted decision trees,” in Proceedings of the 2025 ACM/SIGDA
+International Symposium on Field Programmable Gate Arrays, ser.
+FPGA ’25. ACM, Feb. 2025, pp. 14–24. [Online]. Available:
+http://dx.doi.org/10.1145/3706628.3708877
+[24] C. N. Coelho, A. Kuusela, S. Li, H. Zhuang, J. Ngadiuba, T. K.
+Aarrestad, V. Loncar, M. Pierini, A. A. Pol, and S. Summers,
+“Automatic heterogeneous quantization of deep neural networks for
+low-latency inference on the edge for particle detectors,” Nature
+Machine Intelligence, vol. 3, no. 8, pp. 675–686, jun 2021. [Online].
+Available: https://doi.org/10.1038%2Fs42256-021-00356-5
+[25] P. Odagiu, Z. Que, J. Duarte, J. Haller, G. Kasieczka, A. Lobanov,
+V. Loncar, W. Luk, J. Ngadiuba, M. Pierini, P. Rincke, A. Seksaria,
+S. Summers, A. Sznajder, A. Tapper, and T. K. Årrestad, “Ultrafast
+jet classification at the hl-lhc,” Machine Learning: Science and
+Technology, vol. 5, no. 3, p. 035017, Jul. 2024. [Online]. Available:
+http://dx.doi.org/10.1088/2632-2153/ad5f10
+[26] Z. Que, H. Fan, M. Loo, H. Li, M. Blott, M. Pierini, A. Tapper, and
+W. Luk, “LL-GNN: Low Latency Graph Neural Networks on FPGAs
+for High Energy Physics,” ACM Transactions on Embedded Computing
+Systems, vol. 23, no. 2, p. 1–28, Mar. 2024. [Online]. Available:
+http://dx.doi.org/10.1145/3640464
+[27] Z. Que, M. Loo, H. Fan, M. Pierini, A. Tapper, and W. Luk, “Optimizing
+graph neural networks for jet tagging in particle physics on FPGAs,” in
+2022 32nd International Conference on Field-Programmable Logic and
+Applications (FPL). IEEE, 2022, pp. 327–333.
+[28] C. Sun, T. Nakajima, Y. Mitsumori, Y. Horii, and M. Tomoto, “Fast
+muon tracking with machine learning implemented in fpga,” Nuclear
+Instruments and Methods in Physics Research Section A: Accelerators,
+Spectrometers, Detectors and Associated Equipment, vol. 1045, p.
+167546, Jan. 2023. [Online]. Available: http://dx.doi.org/10.1016/j.
+nima.2022.167546
+[29] M. Pierini, J. M. Duarte, N. Tran, and M. Freytsis, “Hls4ml
+lhc jet dataset (150 particles),” Jan. 2020. [Online]. Available:
+https://doi.org/10.5281/zenodo.3602260
+[30] Z.-F. Tian, G. Zhao, L.-H. Wu, Z.-Y. Zhang, X. Zhou, S.-T. Xin,
+S.-Y. Liu, G. Li, M.-Y. Dong, and S.-S. Sun, “Cluster counting
+algorithm for the cepc drift chamber using lstm and dgcnn,” Nuclear
+Science and Techniques, vol. 36, no. 7, May 2025. [Online]. Available:
+http://dx.doi.org/10.1007/s41365-025-01670-y
+[31] D. P. Kingma and J. Ba, “Adam: A method for stochastic optimization,”
+CoRR, vol. abs/1412.6980, 2015.
+
+[1] E. Wang, J. J. Davis, P. Y. Cheung, and G. A. Constantinides, “LUTNet:
+Learning FPGA configurations for highly efficient neural network inference,” IEEE Transactions on Computers, vol. 69, no. 12, pp. 1795–1808,
+2020.
+[2] M. Andronic and G. A. Constantinides, “Neuralut-assemble: Hardwareaware assembling of sub-neural networks for efficient lut inference,” in 2025 IEEE 33rd Annual International Symposium on FieldProgrammable Custom Computing Machines (FCCM), 2025, pp. 208–
+216.
+[3] Y. Umuroglu, Y. Akhauri, N. J. Fraser, and M. Blott, “Logicnets:
+Co-designed neural networks and circuits for extreme-throughput
+applications,” 2020 30th International Conference on FieldProgrammable Logic and Applications (FPL), pp. 291–297, 2020.
+[Online]. Available: https://doi.org/10.1109/FPL50879.2020.00055
+[4] M. Andronic and G. A. Constantinides, “NeuraLUT: Hiding Neural
+Network Density in Boolean Synthesizable Functions,” in 2024 34th International Conference on Field-Programmable Logic and Applications
+(FPL). IEEE, 2024, pp. 140–148, doi: 10.1109/FPL64840.2024.00028.
+[5] O. Cassidy, M. Andronic, S. Coward, and G. A. Constantinides,
+“Reducedlut: Table decomposition with “don’t care” conditions,” in
+Proceedings of the 2025 ACM/SIGDA International Symposium on
+Field Programmable Gate Arrays, ser. FPGA ’25. ACM, Feb. 2025, p.
+36–42. [Online]. Available: http://dx.doi.org/10.1145/3706628.3708823
+[6] M. Andronic and G. A. Constantinides, “PolyLUT: Ultra-Low Latency
+Polynomial Inference With Hardware-Aware Structured Pruning,” in
+IEEE Transactions on Computers. IEEE, 2025, pp. 3181–3194, doi:
+10.1109/TC.2025.3586311.
+[7] B. Lou, R. Rademacher, D. Boland, and P. H. Leong, “Polylut-add:
+Fpga-based lut inference with wide inputs,” in 2024 34th International
+Conference on Field-Programmable Logic and Applications (FPL),
+2024, pp. 149–155.
+[8] O. Weng, M. Andronic, D. Zuberi, J. Chen, C. Geniesse, G. A.
+Constantinides, N. Tran, N. J. Fraser, J. M. Duarte, and R. Kastner,
+“Greater than the sum of its luts: Scaling up lut-based neural networks
+with amigolut,” in Proceedings of the 2025 ACM/SIGDA International
+Symposium on Field Programmable Gate Arrays, ser. FPGA ’25. New
+York, NY, USA: Association for Computing Machinery, 2025, pp.
+25–35. [Online]. Available: https://doi.org/10.1145/3706628.3708874
+[9] Z. He, S. Ye, R. Ma, Y. Wang, and J. Cong, “LUT-LLM: Efficient
+Large Language Model Inference with Memory-based Computations on
+FPGAs,” arXiv preprint arXiv:2511.06174, 2025.
+[10] W. Ma, X. Yang, S. Zeng, T. Liu, L. Shen, H. Wang, S. Li, K. Hong,
+Z. Zhu, X. Ning et al., “CD-LLM: A Heterogeneous Multi-FPGA System for Batched Decoding of 70B+ LLMs using a Compute-Dedicated
+Architecture,” ACM Transactions on Reconfigurable Technology and
+Systems, 2025.
+[11] A. T. L. Bacellar, Z. Susskind, M. Breternitz Jr, E. John, L. K. John,
+P. M. V. Lima, and F. M. França, “Differentiable weightless neural
+networks,” in Proceedings of the 41st International Conference on
+Machine Learning, ser. Proceedings of Machine Learning Research,
+R. Salakhutdinov, Z. Kolter, K. Heller, A. Weller, N. Oliver, J. Scarlett,
+and F. Berkenkamp, Eds., vol. 235. PMLR, 21–27 Jul 2024,
+pp. 2277–2295. [Online]. Available: https://proceedings.mlr.press/v235/
+bacellar24a.html
+[12] K. Hornik, M. Stinchcombe, and H. White, “Multilayer feedforward
+networks are universal approximators,” Neural Netw., vol. 2, no. 5, pp.
+359–366, Jul. 1989.
+[13] C. Sun, Z. Que, T. K. Årrestad, V. Loncar, J. Ngadiuba, W. Luk,
+and M. Spiropulu, “Hgq: High granularity quantization for real-time
+neural networks on fpgas,” in Proceedings of the 2026 ACM/SIGDA
+International Symposium on Field-Programmable Gate Arrays, ser.
+FPGA ’26. New York, NY, USA: Association for Computing
+Machinery, 2026. [Online]. Available: https://doi.org/10.1145/3748173.
+3779200
+[14] F. Fahim, B. Hawks, C. Herwig, J. Hirschauer, S. Jindariani,
+N. Tran, L. P. Carloni, G. D. Guglielmo, P. C. Harris, J. D.
+Krupa, D. Rankin, M. B. Valentin, J. Hester, Y. Luo, J. Mamish,
+S. Orgrenci-Memik, T. Aarrestad, H. Javed, V. Loncar, M. Pierini,
+A. A. Pol, S. Summers, J. M. Duarte, S. Hauck, S. Hsu, J. Ngadiuba,
+M. Liu, D. Hoang, E. Kreinar, and Z. Wu, “hls4ml: An open-source
+codesign workflow to empower scientific low-power machine learning
+
+9
+
+[32] J. Ngadiuba, V. Loncar, M. Pierini, S. Summers, G. D. Guglielmo,
+J. Duarte, P. Harris, D. Rankin, S. Jindariani, M. Liu, K. Pedro, N. Tran,
+E. Kreinar, S. Sagear, Z. Wu, and D. Hoang, “Compressing deep neural
+networks on fpgas to binary and ternary precision with hls4ml,” Machine
+Learning: Science and Technology, vol. 2, no. 1, p. 015001, dec 2020.
+[Online]. Available: https://dx.doi.org/10.1088/2632-2153/aba042
+[33] M. Andronic and O. Cassidy, “Neuralut,” 2025. [Online]. Available: https://github.com/MartaAndronic/NeuraLUT/tree/
+650c4f4ebcd9c6e47c7229c6a0786a5b4d8696c7
+[34] D. Hoang and A. Gupta, “Duchstf/kanele: Fpga’ 26 artifact evaluation,”
+Jan. 2026. [Online]. Available: https://doi.org/10.5281/zenodo.18165682
+[35] Z. Que, C. Sun, S. Paramesvaran, E. Clement, K. Karakoulaki,
+C. Brown, L. Laatu, A. Cox, A. Tapper, W. Luk, and M. Spiropulu,
+“JEDI-linear: Fast and Efficient Graph Neural Networks for Jet Tagging
+on FPGAs,” 2025. [Online]. Available: https://arxiv.org/abs/2508.15468
+
+[36] Z. Tian, G. Zhao, L. Wu, Z. Zhang, X. Zhou, S. Xin, S. Liu,
+G. Li, M. Dong, and S. Sun, “Cluster Counting Algorithm for Drift
+Chamber using LSTM and DGCNN,” Sep. 2024. [Online]. Available:
+https://doi.org/10.57760/sciencedb.16322
+[37] T. C. S. Group, “Cepc conceptual design report: Volume 2 - physics &
+detector,” 2018. [Online]. Available: https://arxiv.org/abs/1811.10545
+[38] ——, “Cepc technical design report – accelerator (v2),” 2024. [Online].
+Available: https://arxiv.org/abs/2312.14363
+[39] L. Laatu, C. Sun, A. Cox, A. Gandrakota, B. Maier, J. Ngadiuba, Z. Que,
+W. Luk, M. Spiropulu, and A. Tapper, “Sub-microsecond Transformers
+for Jet Tagging on FPGAs,” arXiv preprint arXiv:2510.24784, 2025.
+[40] R. Zheng, C. Sun, Q. Liu, L. Laatu, A. Cox, B. Maier, A. Tapper, J. G.
+Coutinho, W. Luk, and Z. Que, “JetFormer: A Scalable and Efficient
+Transformer for Jet Tagging from Offline Analysis to FPGA Triggers,”
+arXiv preprint arXiv:2601.17215, 2026.
+
+10
+
+

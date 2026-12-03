@@ -122,7 +122,15 @@ script that does it) is in
 
 ## Needs a human download
 
-✅ **Nothing queued — the last four cleared 2026-09-09.**
+**One queued, 2026-12-01.** Six stage 3 T1 papers with **no arXiv version** (arXiv API title searches,
+2026-12-01) were queued this morning; the human uploaded five of them the same day (to the top-level `uploads/`),
+and they are filed below: LosslessQCNN, Cambricon-C, LogicNets-FCCM, LUTSynthDC, AmigoLUT. Discussion:
+[`Notes-004`](../Claude/notes/Notes-004-stage3-t1a-owner-reading-checked.md) (§T1a) and
+[`Notes-005`](../Claude/notes/Notes-005-stage3-t1b-lut-networks-reading.md) (§T1b).
+
+| Title | Venue | DOI / record | Target directory | Why we want it |
+|---|---|---|---|---|
+| High Density 8-bit Multiplier Systolic Arrays for FPGA | FCCM 2020 | 10.1109/FCCM48280.2020.00021 | `Dense8bitMAC/` | left §T1a for `S2T5` on 2026-12-01; read once from the FCCM proceedings text, not archived |
 
 Every paper on the source list now has its full text. Should another paper need a
 hand-download, the flow is in [`uploads/README.md`](uploads/README.md): download over the
@@ -220,6 +228,27 @@ an `arXiv:NNNN.NNNNNvN` entry is **the preprint, not the published ISCA version*
 | 38 | [`UniCore/`](papers/UniCore/) | ISCA | 2026 | **brief ready** | proceedings PDF |  |
 | 39 | [`XtraMAC/`](papers/XtraMAC/) | ISCA | 2026 | **brief ready** | proceedings PDF |  |
 | 39b | [`Slim-Llama/`](papers/Slim-Llama/) | ISSCC | 2025 | **analysis ready** | IEEE PDF (human) | ⭐ not from the ISCA list: the team repo's JSSC/ISSCC venue (owner Yuzhe), filed 2026-11-29 for stage 3 T1 |
+| 39c | [`BRAMAC/`](papers/BRAMAC/) | FCCM | 2023 | **analysis ready** | arXiv:2304.03974v1 + IEEE PDF (human) | ⭐ not from the ISCA list: stage 3 §T1a; team-repo FPGA/HPCA venue, filed 2026-12-01 for the T1 reading |
+| 39d | [`M4BRAM/`](papers/M4BRAM/) | FPT | 2023 | **analysis ready** | arXiv:2311.02758v1 | ⭐ not from the ISCA list: stage 3 §T1a; team-repo FPGA/HPCA venue, filed 2026-12-01 for the T1 reading |
+| 39e | [`TableLookupMAC/`](papers/TableLookupMAC/) | FPGA | 2024 | **analysis ready** | arXiv:2403.11414v1 | ⭐ not from the ISCA list: stage 3 §T1a; team-repo FPGA/HPCA venue, filed 2026-12-01 for the T1 reading |
+| 39f | [`ViM-Q/`](papers/ViM-Q/) | FCCM | 2026 | **analysis ready** | arXiv:2605.01935v1 | ⭐ not from the ISCA list: stage 3 §T1a; team-repo FPGA/HPCA venue, filed 2026-12-01 for the T1 reading |
+| 39g | [`TeLLMe/`](papers/TeLLMe/) | FPGA | 2026 | **analysis ready** | arXiv:2510.15926v2 + ACM PDF (human) | ⭐ not from the ISCA list: stage 3 §T1a; team-repo FPGA/HPCA venue, filed 2026-12-01 for the T1 reading |
+| 39h | [`LUT-LLM/`](papers/LUT-LLM/) | FCCM | 2026 | **analysis ready** | arXiv:2511.06174v2 | ⭐ not from the ISCA list: stage 3 §T1a; team-repo FPGA/HPCA venue, filed 2026-12-01 for the T1 reading |
+| 39i | [`LUT-DLA/`](papers/LUT-DLA/) | HPCA | 2025 | **analysis ready** | arXiv:2501.10658v1 | ⭐ not from the ISCA list: stage 3 §T3a, read against LUT-LLM; team-repo FPGA/HPCA venue, filed 2026-12-01 for the T1 reading |
+| 39j | [`LUTNet/`](papers/LUTNet/) | FCCM | 2019 | **analysis ready** | arXiv:1904.00938v1 | ⭐ not from the ISCA list: stage 3 §T1b; team-repo FPGA/HPCA venue, filed 2026-12-01 for the T1 reading |
+| 39k | [`LogicNets/`](papers/LogicNets/) | FPL | 2020 | **analysis ready** | arXiv:2004.03021v1 | ⭐ not from the ISCA list: stage 3 §T1b; team-repo FPGA/HPCA venue, filed 2026-12-01 for the T1 reading |
+| 39l | [`LogicShrinkage/`](papers/LogicShrinkage/) | FPGA | 2022 | **analysis ready** | arXiv:2112.02346v2 | ⭐ not from the ISCA list: stage 3 §T1b; team-repo FPGA/HPCA venue, filed 2026-12-01 for the T1 reading |
+| 39m | [`PolyLUT/`](papers/PolyLUT/) | FPT | 2023 | **analysis ready** | arXiv:2309.02334v2 | ⭐ not from the ISCA list: stage 3 §T1b; team-repo FPGA/HPCA venue, filed 2026-12-01 for the T1 reading |
+| 39n | [`NeuraLUT/`](papers/NeuraLUT/) | FPL | 2024 | **analysis ready** | arXiv:2403.00849v2 | ⭐ not from the ISCA list: stage 3 §T1b; team-repo FPGA/HPCA venue, filed 2026-12-01 for the T1 reading |
+| 39o | [`NeuraLUT-Assemble/`](papers/NeuraLUT-Assemble/) | FCCM | 2025 | **analysis ready** | arXiv:2504.00592v1 | ⭐ not from the ISCA list: stage 3 §T1b; team-repo FPGA/HPCA venue, filed 2026-12-01 for the T1 reading |
+| 39p | [`SparseLUT/`](papers/SparseLUT/) | FCCM | 2025 | **analysis ready** | arXiv:2503.12829v1 | ⭐ not from the ISCA list: stage 3 §T1b; the venue record is a one-page poster, the archive is the full preprint; team-repo FPGA/HPCA venue, filed 2026-12-01 for the T1 reading |
+| 39q | [`HGQ-LUT/`](papers/HGQ-LUT/) | FCCM | 2026 | **analysis ready** | arXiv:2604.22293v1 | ⭐ not from the ISCA list: stage 3 §T1b; team-repo FPGA/HPCA venue, filed 2026-12-01 for the T1 reading |
+| 39r | [`KANELE/`](papers/KANELE/) | FPGA | 2026 | **analysis ready** | arXiv:2512.12850v3 | ⭐ not from the ISCA list: stage 3 §T1b (KANELÉ); team-repo FPGA/HPCA venue, filed 2026-12-01 for the T1 reading |
+| 39s | [`LosslessQCNN/`](papers/LosslessQCNN/) | FPT | 2017 | **analysis ready** | IEEE PDF (human) | ⭐ not from the ISCA list: stage 3 §T1a; uploaded by the human and filed 2026-12-01 |
+| 39t | [`Cambricon-C/`](papers/Cambricon-C/) | MICRO | 2024 | **analysis ready** | IEEE PDF (human) | ⭐ not from the ISCA list: stage 3 §T1a; uploaded by the human and filed 2026-12-01 |
+| 39u | [`LogicNets-FCCM/`](papers/LogicNets-FCCM/) | FCCM | 2020 | **analysis ready** | IEEE PDF (human) | ⭐ not from the ISCA list: stage 3 §T1b; one-page extended abstract; uploaded by the human and filed 2026-12-01 |
+| 39v | [`LUTSynthDC/`](papers/LUTSynthDC/) | FCCM | 2024 | **analysis ready** | **author copy** (human) | ⭐ not from the ISCA list: stage 3 §T1b; uploaded by the human and filed 2026-12-01 |
+| 39w | [`AmigoLUT/`](papers/AmigoLUT/) | FPGA | 2025 | **analysis ready** | **author copy** (human, eScholarship open access) | ⭐ not from the ISCA list: stage 3 §T1b; uploaded by the human and filed 2026-12-01 |
 
 **Venue evidence.** For arXiv-sourced entries the venue is taken from the arXiv `comments`
 field where it names ISCA (quoted verbatim in each `ANALYSIS.md`). Two entries —

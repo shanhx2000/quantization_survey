@@ -1,0 +1,149 @@
+                                                                                  2
+                                                                                                                                                                                                             1
+                                                                                                3
+                                                                                                                                                                                                             2
+                                                                                                             4
+
+                                                                 N(4 + N)/8
+                                                                     -3
+                                                                              N(4 + N)/8
+                                                                                 -2
+                                                                                           N(4 + N)/8
+                                                                                              -1
+,                                                                                                         N(4 + N)/8
+
+,
+                                                                                                                                                                                                    Ye Qiao, Zhiheng Chen, Yifan Zhang, Yian Wang, and Sitao Huang
+
+                   Attention map for naive                                  Attention map for reverse                               Some of the computed values are invalid due to casual masks                  vectors are fully reused
+                    attention scheduling                                  reordering and kernel fusion
+                                                                                                                                    No data resuse for the                    vectors                        Avoid invalid masked computation and relevant data transfer
+                                                                                                                         Iter       Load                  Load           Compute Compute Compute Compute   Load      Load     Load   Compute Compute Compute Compute
+                                                                                                                          1                                                                                                                     1
+                                                                                                                          2                                                                                                                               2
+                                                                                                                                                                                                                                                                     3
+                                                                                                                                                                                                                                                                              4
+
+
+
+
+           (a) Schedule on the Attention Score Map (𝑁 pe =4)                                                                    (b)  Naive
+                                                                                                                                 vectors       Attention
+                                                                                                                                         are fully reused Scheduling (𝑁 pe =4)                                    (c) Reverse Attention Scheduling (𝑁 pe =4)
+                                                                                                                       Figure    6: Attention
+                                                                                                                         Avoid invalid              Schedules
+                                                                                                                                       masked computation and relevantComparison
+                                                                                                                                                                      data transfer
+                                                                                                                       Load           Load                Load           Compute Compute Compute Compute      Attention map for naive                 Attention map for reverse
+                                                                                                                                                                                                               attention scheduling                 reordering and kernel fusion
+                                                                                                                                                                                        1
+
+     QUERY INPUT                                                                                                                                          Sub
+                                                                                                                                                                                              2
+                                                                                                                                                                                   The computational                load per step 𝑂 (𝑁𝑑 model ) is significantly lower
+    ADDRESS PORT
+                                                                                                                                                                                   than the total3 matmul               in prefill attention, 𝑂 (𝑁 2𝑑 model ). However,
+
+                                                                                                                                             >?
+                         Head-wise                                                     Resacle &                                                     New_max
+                                                                                                                                                                                                                  4
+                           MAC                                                           Accm                           Buffer
+                                                                                                                       Last_max
+                                                                                                                                                                                   this phase requires fetching the large Kcache and Vcache matrices
+                                                                                                                                                          Sub
+
+                         Head-wise                                                                                                                                                 from memory (e.g., off-chip DDR) in every layer. Consequently, the
+                           MAC                                                        Resacle &
+                                                                                        Accm                                                                    Scalar
+                                                                                                                                                                  Mul
+                                                                                                                                                                                   decoding phase is often memory-bandwidth bound, especially as
+                                                                                                                           Exp
+                         Head-wise
+                                                                                  Resacle &                                   Buffer of
+                                                                                                                                                                                   the sequence length 𝑁 grows. This heterogeneity of these work-
+                           MAC                                                                                                 denom           FMA                Vec
+                                                                                    Accm
+                                                                                                                                value                             Add              loads necessitates a system-level balance between performance and
+                         Head-wise                                                    Resacle &
+                                                                                                                          Exp
+                                                                                                                                                         Scalar
+                                                                                                                                                          Mul
+                                                                                                                                                                                   resource utilization to achieve optimal end-to-end efficiency. For
+                                                                                                                            Buffer of
+                           MAC                                                          Accm                              Attention
+                                                                                                                          output vectormap for naive
+                                                                                                                                attention scheduling
+                                                                                                                                                                                   decoding        attention,
+                                                                                                                                                                                         Attention map for reverse
+                                                                                                                                                                                       reordering and kernel fusion
+                                                                                                                                                                                                                     the marginal benefits of adding extra compute
+      KEY INPUT                                       VALUE INPUT
+                                                                                                                         Divde&           Scalar           Output
+                                                                                                                                                                                   resources diminish compared with prefill attention. To address this,
+    ADDRESS PORT                                     ADDRESS PORT                                                        Output            Div              FIFO
+                                                                                                                                                                                   we decouple the fusion between QKT multiplication (fetch K𝑐𝑎𝑐ℎ𝑒 )
+                                                                                                                                                                                   and the weighted aggregation with V (fetch V𝑐𝑎𝑐ℎ𝑒 ), since these two
+     Figure 7: Design of Fused Attention at Iteration Step 4 (𝑁 PE = 4)                                                                                                            operations are dominated by memory access. Fig. 8 illustrates the
+                                                                                                                                                                                   hardware architecture of our decoding attention design. The query
+                                                                                                                                                                                   input Q (single token) is pre-loaded on-chip, while the Kcache and
+                                                         K Cache                                                                            V Cache                                Vcache is loaded from off-chip DDR via AXI interface. We utilize a
+                                 Head 1 Head 2
+
+
+
+
+                                                               AXI                                                                                 AXI
+                                                                                                                                                                                   stream-like dataflow within the module to conceal the computation
+    ADDRESS PORT
+     QUERY INPUT
+
+
+
+
+                                                  Head 1 Head 2                                                                 Head 1 Head 2
+                                                                                                                                                                                   latency. We use an online softmax algorithm that partially fuses the
+                       Query
+
+
+
+
+                                                                      New Score        Atten. Score
+                                                                                          Stream
+                                                 Head-wise                                              Projection
+                                                                                                                                Head-wise                                          softmax with QKT vector-matrix multiplication. The intermediate
+                                                   MAC                                                                            MAC
+                                                                                                                                                                                   attention score is stored in the on-chip stream buffer, so no off-chip
+                                                                                                    After traversing
+                                                                       max                  ∑
+                                                             Update             Update
+                                                                                                       one token                 Out 1             Out 2                           memory access is required in softmax computation.
+                                                                 Online Softmax
+
+
+
+                               Figure 8: Detailed Design of Decoding Attention
+                                                                                                                                                                                   4 Experimental Results and Analysis
+                                                                                                                                                                                   4.1 Experiment Setup
+results 𝑠, 𝑁ℎ × 𝑁 pe multi-head previous max values 𝑚, 𝑁ℎ × 𝑁 pe
+                                                                                                                                                                                   We implement the TeLLMe accelerator using high-level synthesis
+intermediate denominators ℓ, as well as the output vector o buffer
+                                                                                                                                                                                   in C/C++ with Vitis HLS 2024.1 and Vivado 2024.1. The design
+sized 𝑑 model × 𝑁 pe . The trade-off also includes minor computational
+                                                (𝑖 −1) −𝑚 (𝑖 )                                                                                                                     is evaluated on the AMD Kria KV260 platform (Zynq UltraScale+
+overhead: an additional exponentiation, 𝑒𝑚                     , is required to                                                                                                    XCK26 MPSoC). To achieve timing closure, a clock frequency of 250
+rescale previous results when the running maximum is updated.                                                                                                                      MHz is employed for the final bitstream generation. The end-to-
+Additionally, the state of the running numerator o and denominator                                                                                                                 end latency results are measured with the PYNQ Runtime library,
+ℓ are maintained with two extra floating point rescales.                                                                                                                           while the latency breakdown is derived from cycle-accurate RTL
+   To support the reverse reorder in the prefill stage, the embedding                                                                                                              simulations. For fair comparison, we select prior works that imple-
+vectors are indexed by the reversed input prompt reordered token                                                                                                                   ment approximately 1B-parameter models on edge platforms. The
+id, and the rope cache is also reversed. In this way, the RPA can                                                                                                                  implemented model is BitNet 0.73B [9], comprising 49M parame-
+be seamlessly utilized without extra reversed address DDR access                                                                                                                   ters for the language model head weights and embedding token
+logic that is not supported by the AXI address incremental burst                                                                                                                   table, alongside 680M parameters for the Transformer decoder layer
+access protocol [32]. The advantage of the reversed attention is                                                                                                                   weights. According to the parameter selection formulas in Sec. 3.4.1,
+further proved in Sec. 4.4.2.                                                                                                                                                      the parameters for our harderware accelerator are 𝐺 = 3, 𝑇 = 28,
+                                                                                                                                                                                   𝑄 = 16, 𝑈 = 48, 𝐵 idx = 5, with the weight index vector widx having
+3.7                   Decode Attention Unit                                                                                                                                        a 140-bit width. Limited by routing and placement constraints for
+The computational characteristics of attention differ between prefill                                                                                                              an extra module, we offload the language model head (LM Head)
+and decoding phases. The computation in the decoding phase atten-                                                                                                                  computation to the Processing System (PS) side. Using ARM NEON
+tion involves primarily matrix-vector and vector-vector operations.                                                                                                                SIMD computing kernel with W8A8 quantization, the LM Head
+

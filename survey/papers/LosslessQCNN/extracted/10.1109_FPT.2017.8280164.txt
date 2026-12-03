@@ -1,0 +1,264 @@
+                FPGA-based Accelerator for Losslessly
+               Quantized Convolutional Neural Networks
+                                           Mankit Sit, Ryosuke Kazami and Hideharu Amano
+                        Department of Information and Computer Science, Keio University, Yokohama, Japan
+                                                  Email: asap@am.ics.keio.ac.jp
+
+
+    Abstract—Convolutional Neural Networks (CNN) have been                    gradients, such as BinaryNet [7], XNOR-net [8] and DeRaFa-
+ widely used for various computer vision tasks. While GPUs are                net [9]. However, these methods are failed to show competitive
+ the most common platform for CNN implementation, FPGAs                       accuracy on ImageNet Dataset [10] for compressing deep
+ are promising alternatives to provide better energy efﬁciency.
+ Recent work demonstrates the potential of network quantization               CNN models (e.g. GoogleNet [11]). Another direction is to
+ to reduce the model size and enhance computation efﬁciency                   quantize a pre-trained CNN full-precision model to lower
+ while maintaining comparable accuracy to the full precision                  precision directly. Han et al. [12] have achieved remarkable
+ counterparts. Quantized CNN is especially suitable for FPGA                  compression ratio without signiﬁcant accuracy loss by combin-
+ implementation due to the presence of values with non-trivial                ing pruning, vector quantization and Huffman coding, which
+ bitwidth. In this paper, we present the design of an FPGA-
+ based accelerator for losslessly quantized CNNs using High Level             reduces the model size by 35x on Alexnet and 49x on VGG-
+ Synthesis tool. The experiment result shows that our design                  16. However, the compressed models are still on ﬂoating point
+ achieves 12.9 GOPS/Watt for quantized Alexnet on Imagnet                     precision data and are not especially favourable to FPGA-
+ Dataset.                                                                     based design.
+                                                                                 One possible hardware-friendly quantization scheme is to
+                          I. I NTRODUCTION                                    quantize the model data into power-of-two representation. It
+    Convolutional Neural Networks (CNNs) have achieved re-                    has been shown that CNNs can be quantized down to 3 bits
+ markable success for a wide range of machine learning appli-                 without any signiﬁcant precision loss using logarithmic data
+ cations, ranging from image classiﬁcation to speech recogni-                 representation [13]. Furthermore, a more general quantization
+ tion, natural language processing etc. CNNs outperform other                 scheme called Incremental Network Quantization (INQ) [14]
+ existing machine learning algorithms in term of accuracy,                    is presented to quantize CNN models down to 4-bit without
+ while demanding enormous computing power and memory                          any accuracy drop by groupwise retraining. Under power-of-
+ capacity. GPUs are currently the most popular solution of                    two representation, most computationally demanding multi-
+ CNN acceleration, but they are considered too power hungry                   plication operations can be converted into efﬁcient bitwise
+ in many scenarios. To enable a wider range of applications, es-              shift operations, which reduces both computation and storage
+ pecially for embedded computing and datacenter deployment,                   requirement.
+ various hardware accelerators of CNN have been proposed                         In this paper, we present a software/hardware co-design
+ based on FPGAs [1], [2], and ASICs [3], [4]. FPGA-based                      system for accelerating CNN model quantized by INQ method
+ designs has gained increasing attention because it can achieve               for FPT2017 Design Competition [15]. A design competi-
+ better energy efﬁciency compared to GPUs; it can also provide                tion held with FPT conference is a tradition to encourage
+ more ﬂexibility compared to ASICs; more importantly, the                     participants to create innovative hardware design for FPGA
+ recent development of High Level Synthesis (HLS) tools, e.g.                 platforms. Starting from 2017, the topic of the competition
+ Vivado HLS and OpenCL, greatly reduces the development                       is changed from Trax game solver to FPGA-accelerated Deep
+ time and programming complexity.                                             Learning. Thus, the key challenges of the competition become
+    While FPGAs have provided superior energy efﬁciency                       more focused on hardware architecture instead of algorithmic
+ than GPUs in CNN acceleration, FPGA implementations can                      innovation.
+ hardly achieve comparable performance to that of GPUs.                          The key design strategies of our work can be summarized
+ One of the reason behind this performance gap is that most                   as follows:
+ existing CNN models (e.g. Alexnet [5], VGG-16 [6]) rely on                      • Lossless Quantization of Alexnet’s model to 5-bit power-
+ dense computation on ﬂoating point data. Compared to GPUs,                         of-two representation using INQ to reduce model size and
+ FPGAs have much fewer ﬂoating point units and less on-chip                         facilitate efﬁcient computation.
+ memory buffers, which limits their capability to accelerate the                 • On-the-ﬂy pre-computation of the multiplications be-
+ ﬂoating point precision models.                                                    tween features and ﬁlters to allow lookup-table-based
+    To reduce the computational, memory and communication                           multiplication that eliminates most multipliers.
+ bandwidth requirements, substantial efforts have been made to                   • Utilization of on-chip buffers to store the complete input
+ the compression of CNN models. Some researchers have tried                         features as well as partial ﬁlter data that reduces the
+ to train CNNs with low-precision weights, activations or even                      external bandwidth requirement.
+
+
+
+
+         Authorized licensed use©limited
+978-1-5386-2656-6/17/$31.00        2017to:IEEE                              295
+                                            Duke University. Downloaded on December 01,2026 at 14:42:11 UTC from IEEE Xplore. Restrictions apply. FPT 2017
+               Fig. 1. Incremental Network Quantization
+
+
+   The rest of the paper is organized as follows: Section II
+provides a background for CNNs and INQ. Section III presents                                 Fig. 2. Overall Architecture of the Accelerator
+the implementation details of our accelerator architecture. Sec-
+tion IV shows our evaluation result and Section V concludes
+the paper.                                                                    to quantize only a subset of the model weight each time
+                                                                              and compensate the accuracy loss due to quantization by re-
+                        II. BACKGROUND                                        training.
+A. Convolutional Neural Networks                                                 It consists of three operations: weight partition, group-wise
+   A convolutional neural network (CNN) is a type of deep                     quantization and re-training. A single step of INQ is shown
+learning network commonly used for image processing and                       in Fig 1. The weight matrix is partitioned into two disjoint
+computer vision applications. Typically, a CNN consists of                    groups. The weights in the ﬁrst group (highlighted in orange)
+convolutional layers, pooling layers and fully-connected lay-                 are quantized into lower precision representation. The weights
+ers. Although the topologies and complexities of different                    in the other group (highlighted in green) are then retrained
+CNNs can be varied signiﬁcantly, they share the common                        to compensate the accuracy loss from the quantization. These
+underlying computations that are convolution, activation, max-                three operations are applied iteratively to the retrained group
+pooling and matrix-vector multiplication. Among these com-                    until all weights are quantized. The quantized CNN models
+putations, most of the computational complexity is contributed                with 5 bits have at least comparable accuracy to their full
+by the convolution layers and the fully-connected layers. The                 precision baseline, including Alexnet, VGG-16, GoogleNet
+detail of the three common CNN layers are described below:                    and ResNets [16].
+   1) Convolution Layer: It convolves a 3D input feature map                     An important advantage of this method is that the ﬁnal
+(N ×H×W ) with a 4D ﬁlter (M ×N ×K×K) to produce a 3D                         quantized weights are in the form of either power of two
+output feature map (M ×Q×P ). Speciﬁcally, the computation                    or zero. Therefore, the original ﬂoating-point multiplication
+of the layer is deﬁned as:                                                    operations can be replaced by more hardware-friendly binary
+                                                                              bit shift operations, which makes this method particularly
+               N 
+                  K
+                 K                                                           suitable for our FPGA implementation.
+O[m][r][c] =                 W [m][n][i][j]∗I[n][S∗r+i][S∗c+j]                                         III. A RCHITECTURE
+               n=0 i=0 j=0
+                                                                              A. Overall Architecture
+   where I, O and W are input feature maps, output feature
+maps and ﬁlters respectively. S is the stride size.                              Our accelerator architecture, shown in Fig 2, consists of a
+   2) Pooling Layer: It subsamples the input feature map by                   buffer controller, feature map buffers, ﬁlter caches, precompute
+some simple functions; for example, average or maximum.                       unit, compute array and post-processers. The buffer controller
+The output feature map usually has a smaller dimension than                   manages external data transfers between the global memory
+the input feature map.                                                        and the on-chip buffers (feature map buffers and ﬁlter caches)
+   3) Fully-Connected (FC) Layer: It takes an input feature                   and produces an input feature tile with size Kvec × Cvec to
+vector and multiplies it with a weight matrix to produce                      the precompute unit each cycle. The precompute unit create a
+an output feature vector. This layer usually appears after all                lookup table for all features of the input tile to the compute
+convolutional layer. Essentially, FC layer can be considered as               array. The compute array generates inner products and send it
+a special form of convolution. The equation below shows the                   to post-processors for applying ReLU and max-pooling. The
+FC layer operation:                                                           post-processors can be bypassed by setting the conﬁguration
+                                                                              registers optionally. Finally, the outputs are written back into
+                              H
+                                                                             the feature map buffer and wait for the next layer computation.
+                 Out[n] =           W [n][i] ∗ IN [i]
+                              i=0
+                                                                              B. Filter Data Encoding
+                                                                                 An encoded ﬁlter data consists of two parts: the sign bit and
+B. Incremental Network Quantization                                           the index, as shown in Fig 3. The sign bit represents the sign of
+   Incremental Network Quantization (INQ) [14] is a lossless                  the quantized ﬁlter data. The index indicates the position of the
+compression method to convert any pre-trained CNN model                       ﬁlter data in an ordered quantization set. For example, if the
+into a compressed version with ﬁlters constrained to be power-                quantization set is {2, 0, 2−1 , 2−2 , 2−3 } and the ﬁlter data is
+of-two representation. The general idea of this method is                     −2−2 , the sign bit and the index are 1 and 3 respectively. The
+
+
+
+
+                                                                            296
+        Authorized licensed use limited to: Duke University. Downloaded on December 01,2026 at 14:42:11 UTC from IEEE Xplore. Restrictions apply.
+                    Fig. 3. Filter Encoding Scheme
+
+
+
+
+                                                                                                         Fig. 5. A Compute Unit
+
+
+                  Fig. 4. Example of Pre-Computation                                                       TABLE I
+                                                                                    C OMPARISON OF THE ACCURACY BETWEEN THE FULL PRECISION
+                                                                                          A LEXNET MODEL AND THE 5- BIT A LEXNET MODEL
+
+encoding scheme facilitates the use of pre-computation and
+                                                                                                                    Top-1 Accuracy      Top-5 Accuracy
+lookup-table-based multiplication in our design which will be                            Alexnet (5 bits)              55.804%             78.548%
+explained in the following sections.                                                Alexnet (32-bit ﬁxed point)        56.522%             79.066%
+
+C. On-the-ﬂy Pre-Computation
+   Since all ﬁlter data is quantized into a small ﬁnite set of
+values, it is possible to precompute all possible product terms                corresponding lookup table entry. All features of an input tile
+for each of the input features with the quantized ﬁlter data.                  are then ”multiplied” concurrently. The table lookup results
+   A precompute unit consists of a block of shifters and a                     are sent to the accumulator to generate a partial sum. The
+shift table. The multiplication operations between the input                   partial sum is either sent out as the ﬁnal result or stored back
+features and the quantized ﬁlter data are replaced by cheaper                  to the accumulator registers for next accumulation.
+bitshift operations. In addition, a shift table is pre-set at                  E. On-Chip Buffers
+the beginning to provide the direction and magnitude of
+each required shift operation. Each table entry consists of                       There are two main on-chip buffers in the accelerator. One
+a direction bit and a shift magnitude. The table is conﬁg-                     is feature map buffer and the other is ﬁlter cache.
+ured according to the quantization set. For example, if the                       The feature map buffers are used to store the feature
+quantization set is {2, 0, 2−1 , 2−2 , 2−3 }, then the table will be           data and to send it to the precompute unit. Each buffer is
+set to {1, 0, −1, −2, −3} where the sign of each value is the                  double-buffered which allows concurrent read/write. Before
+direction bit and the absolute magnitude is the shift magnitude.               the computation of the ﬁrst layer starts, feature data are loaded
+A feature will be shifted left (right) if the direction bit of the             from global memory and stored in the feature map buffers.
+shift table entry is positive (negative). Each feature is shifted              During the execution of a layer, while the feature data is
+with all entries of the shift table.                                           being sent for convolution, the outputs of convolutions are
+   The operation of the pre-compute unit is shown in Fig 4.                    streamed back into the feature map buffers simultaneously.
+Before any computation, each input feature of an input tile                    Therefore, all intermediate values of each layer can be stored
+enters the precompute unit, is shifted and sent to the compute                 in the buffers without any external access in and from the
+units. The pre-compute unit can operate on all features of an                  global memory. There are Kvec × Cvec feature map buffers
+input tile simultaneously.                                                     which provide the necessary memory ports to fetch one input
+                                                                               tile per cycles.
+D. Linear Compute Array and Lookup-Table-based Multipli-                          The ﬁlter cache is usedto store the encoded ﬁlter data for
+cation                                                                         inner products. Each compute unit has its own ﬁlter cache.
+   As shown in Fig 5, Pvec compute units are arranged as                       The cache is also double-buffered to overlap the computation
+a linear array which can compute Pvec independent output                       and external memory access.
+features concurrently. Each compute unit gets one input tile                      All Pvec × Kvec × Kvec × C ﬁlters are partitioned into Pvec
+each cycle and produces an inner product per Cvec cycles.                      subsets. At the beginning, a ﬁlter subset is loaded from the
+   The lookup-table-based multiplication is operated in the                    global memory and is distributed to the ﬁlter caches and each
+inner product units of a compute unit. The number of inner                     ﬁlter cache has a single ﬁlter tile with size Kvec × Kvec × C.
+product units per compute unit is equal to the size of an input
+tile.                                                                                                      IV. E VALUATION
+   All inner product units in a compute unit share a lookup                      In this section, we evaluated our accelerator design with
+table. During operation, an encoded ﬁlter data is fetched                      Alexnet model on ImageNet Dataset [5]. Model accuracy and
+from ﬁlter cache and the index ﬁeld is used to locate the                      accelerator’s resource utilization and performance are reported.
+
+
+
+
+                                                                             297
+         Authorized licensed use limited to: Duke University. Downloaded on December 01,2026 at 14:42:11 UTC from IEEE Xplore. Restrictions apply.
+                          TABLE II                                            introduce pre-compute unit in our design to eliminate the
+ P ERFORMANCE AND R ESOURCE U TILIZATION OF OUR ACCELERATOR                   expensive multiplications into hardware-friendly bitshift oper-
+                      AND THE BASELINE
+                                                                              ation, which reduce DSP utilization and improve performance.
+                                                                              We use HLS tools to design our accelerator in high level
+                           Our Accelerator       Baseline
+              LUT           103K (47%)         115K (53%)                     C/C++ code, simplifying the development process. Our design
+               FF           275K (73%)         148K (34%)                     achieves 12.9 GOPS/Watt with less resource utilization.
+              DSP            108 (12%)          708 (78%)
+             BRAM            534 (98%)          387 (71%)                                                   R EFERENCES
+             GOPS              155.1              103.9
+                                                                               [1] C. Zhang, P. Li, G. Sun, Y. Guan, B. Xiao, and J. Cong, “Optimizing
+            GOPS/Watt           12.9               8.59
+                                                                                   fpga-based accelerator design for deep convolutional neural networks,”
+                                                                                   in Proceedings of the 2015 ACM/SIGDA International Symposium on
+                                                                                   Field-Programmable Gate Arrays, ser. FPGA ’15. New York, NY,
+                                                                                   USA: ACM, 2015, pp. 161–170.
+A. Model Accuracy                                                              [2] U. Aydonat, S. O’Connell, D. Capalija, A. C. Ling, and G. R. Chiu,
+   We apply INQ to the Alexnet pre-trained model using                             “An openclTM deep learning accelerator on arria 10,” in Proceedings of
+                                                                                   the 2017 ACM/SIGDA International Symposium on Field-Programmable
+Pytorch [17]. We set the INQ’s training parameters to the same                     Gate Arrays, ser. FPGA ’17. New York, NY, USA: ACM, 2017, pp.
+value in the original paper [14], where the accumulated portion                    55–64.
+of quantized weight is {0.3, 0.6, 0.8, 0.1}, the batch size is                 [3] Z. Du, R. Fasthuber, T. Chen, P. Ienne, L. Li, T. Luo, X. Feng, Y. Chen,
+                                                                                   and O. Temam, “Shidiannao: Shifting vision processing closer to the
+256, the weight decay is 0.0005, and the momentum is 0.9.                          sensor,” in 2015 ACM/IEEE 42nd Annual International Symposium on
+While the number of epochs per INQ iteration for Alexnet is                        Computer Architecture (ISCA), June 2015, pp. 92–104.
+not speciﬁed, we use 7 epochs for each ﬁnetuning step which                    [4] Y. H. Chen, T. Krishna, J. S. Emer, and V. Sze, “Eyeriss: An energy-
+                                                                                   efﬁcient reconﬁgurable accelerator for deep convolutional neural net-
+can achieve acceptable accuracy with resonable running time.                       works,” IEEE Journal of Solid-State Circuits, vol. 52, no. 1, pp. 127–
+As shown in Table refacc, the pre-trained model is quantized                       138, Jan 2017.
+into 5 bit without noticeable accuracy loss.                                   [5] A. Krizhevsky, I. Sutskever, and G. E. Hinton, “Imagenet
+                                                                                   classiﬁcation with deep convolutional neural networks,” pp. 1097–1105,
+B. Accelerator                                                                     2012. [Online]. Available: http://papers.nips.cc/paper/4824-imagenet-
+                                                                                   classiﬁcation-with-deep-convolutional-neural-networks.pdf
+   We evaluate the design on a Xilinx Zynq-7000 SoC ZC706                      [6] K. Simonyan and A. Zisserman, “Very deep convolutional networks for
+Evaluation board which contains a XC7Z045 SoC, and use                             large-scale image recognition,” CoRR, vol. abs/1409.1556, 2014.
+                                                                               [7] M. Courbariaux and Y. Bengio, “Binarynet: Training deep neural net-
+Xilinx SDSoC 2017.2 as the primary design tool for high                            works with weights and activations constrained to +1 or -1,” CoRR, vol.
+level compilation and FPGA bitstream synthesis. We compare                         abs/1602.02830, 2016.
+our design with a full precision baseline without any pre-                     [8] M. Rastegari, V. Ordonez, J. Redmon, and A. Farhadi, “Xnor-net:
+                                                                                   Imagenet classiﬁcation using binary convolutional neural networks,”
+computation. Table II shows the resource utilization of our                        CoRR, vol. abs/1603.05279, 2016.
+accelerator and the baseline, and Table II shows throughput                    [9] S. Zhou, Z. Ni, X. Zhou, H. Wen, Y. Wu, and Y. Zou, “Dorefa-net:
+and throughput per Watt of our accelerator and the baseline.                       Training low bitwidth convolutional neural networks with low bitwidth
+                                                                                   gradients,” CoRR, vol. abs/1606.06160, 2016.
+   1) Resource Utilization: The resource utilization of the                   [10] J. Deng, W. Dong, R. Socher, L.-J. Li, K. Li, and F.-F. Li, “Imagenet:
+baseline and the accelerator implementation is summarized                          a large-scale hierarchical image database,” pp. 248–255, 06 2009.
+in Table II. It is shown that our design utilizes 30% fewer                   [11] C. Szegedy, W. Liu, Y. Jia, P. Sermanet, S. E. Reed, D. Anguelov,
+                                                                                   D. Erhan, V. Vanhoucke, and A. Rabinovich, “Going deeper with
+resources than the baseline. As the design requires much fewer                     convolutions,” CoRR, vol. abs/1409.4842, 2014.
+ﬂoating point operations compared to the baseline, it requires                [12] S. Han, H. Mao, and W. J. Dally, “Deep compression: Compressing deep
+much fewer DSP blocks. On the contrary, each compute unit                          neural network with pruning, trained quantization and huffman coding,”
+                                                                                   CoRR, vol. abs/1510.00149, 2015.
+requires a lookup table memory to hold the precomputed                        [13] D. Miyashita, E. H. Lee, and B. Murmann, “Convolutional neu-
+values, so about 20% more BRAM resources are consumed                              ral networks using logarithmic data representation,” CoRR, vol.
+in total.                                                                          abs/1603.01025, 2016.
+                                                                              [14] A. Zhou, A. Yao, Y. Guo, L. Xu, and Y. Chen, “Incremental network
+   As the size of the lookup table is only proportional to the                     quantization: Towards lossless cnns with low-precision weights,” CoRR,
+quantization bitwidth and the bitwidth of the input feature,                       vol. abs/1702.03044, 2017.
+we believe that the design can be scaled up for larger neural                 [15] 2017 international conference on ﬁeld-programmable tech-
+                                                                                   nology. [Online]. Available: https://www.rmit.edu.au/events/all-
+network architecutre. We have planned to extend our design                         events/conferences/2017/december/icfpt2017
+for different networks in our future work.                                    [16] K. He, X. Zhang, S. Ren, and J. Sun, “Deep residual learning for image
+   2) Performance: The peak performance of the accelerator                         recognition,” CoRR, vol. abs/1512.03385, 2015.
+                                                                              [17] Pytorch. [Online]. Available: https://github.com/pytorch/pytorch
+is achieved at Cvec = 16 and Pvec = 32. As shown in Table II,
+the current best latency is 52.8ms and the peak throughput is
+155.1 GOPS and the throughput per Watt is 12.9 GOPS/Watt.
+                         V. C ONCLUSION
+   In this paper, we present an FPGA accelerator for quantized
+CNN models by INQ. INQ can effectively reduce the model
+size and convert the model into power-of-two representa-
+tion, which is well-ﬁtted for hardware implementation. We
+
+
+
+
+                                                                            298
+        Authorized licensed use limited to: Duke University. Downloaded on December 01,2026 at 14:42:11 UTC from IEEE Xplore. Restrictions apply.
+

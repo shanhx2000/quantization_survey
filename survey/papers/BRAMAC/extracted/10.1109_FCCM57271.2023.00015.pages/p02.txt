@@ -1,0 +1,108 @@
+                                                                                               portB_addr
+  3) We design an embedded ﬁnite-state machine (eFSM) to
+     free up the main BRAM ports during MAC2 computa-                                          opB_addr
+                                                                                                                                                Cell       Cell               Cell
+     tion and to allow simultaneous main BRAM access, thus                                       mode
+
+
+
+
+                                                                                                                                Row Decoder A
+
+
+
+
+                                                                                                                                                                                       Row Decoder B
+                                                                                               (MEM, CIM)
+     enabling efﬁcient tiling-based DNN acceleration.                                                                                           Cell       Cell               Cell
+
+
+
+
+                                                                              Input Crossbar
+
+
+
+
+                                                                                                                                                                    ...
+  4) We quantify the beneﬁts of employing BRAMAC in                                             0xfff       =
+                                                                                                                                                                   128x160
+                                                                                               portA_addr                                                         Main BRAM
+     a tiled FPGA DNN accelerator, which achieves up                                                                                            Cell       Cell               Cell
+     to 2.04× and 1.52× performance improvements for                                           opA_addr
+
+     AlexNet and ResNet-34, respectively over the baseline                                                                Column                           4:1 MUX                      Column
+                                                                                                                         Decoder A                                                     Decoder B
+     accelerator without BRAMAC.
+                                                                                                dataB                                                                                main_dout
+                                                                                                                                                        Port A & B
+                      II. R ELATED W ORK                                                                                                         Sense Amps, Write Drivers
+
+
+
+
+                                                                                                                                                                                                             Output Crossbar
+                                                                                                dataA
+                                                                                                            I1,I2,ctrl                             40b                                                 40b
+                                                                                                                                                                         40b
+  In this section. we discuss previous work that targeted                                                         mac_precision
+                                                                                                                                                       Cong Sign-Ext Mux
+efﬁcient MAC implementation on FPGAs including logic                                                                                              160b                  160b
+                                                                                                                     rd,wr enable                                                                      40b
+block, DSP, and BRAM enhancements.                                                              Embedded                                            Dummy BRAM Array
+                                                                                                                                                  (7x160 Dual-Port SRAM)             dummy_dout
+                                                                                               FSM (eFSM)                rd,wr addr
+                                                                                                                                                  160b                  160b
+A. Logic Block with Fast Arithmetic                                                                               mac_precision
+                                                                                                                                                Precision-Congurable Adder
+   To efﬁciently implement arithmetic operations in soft logic,
+                                                                              Fig. 1: Top-level block diagram of BRAMAC modiﬁed from Intel’s
+modern FPGAs contain hardened adder circuitry in their logic                  M20K BRAM. New circuit blocks are orange-shaded.
+blocks (LBs) [19]. These adders range from simple ripple-
+carry adders to more complex variants such as carry-bypass                    parallelism. However, the circuit implementation of CCB re-
+adders and carry-lookahead adders. In order to reduce the                     quires an additional voltage supply to mitigate the read-disturb
+carry propagation delay, dedicated routing is used to propagate               issue associated with activating two word-lines from one
+carry signals between different LBs. Inspired by the superior                 BRAM port, which is challenging to implement in practice.
+efﬁciency of adopting low-precision in DNN, recent research                   Arora et al. [18] later designed a new compute-in-BRAM
+started to investigate adding more hardened arithmetic in LBs.                architecture called CoMeFa to overcome some limitations of
+For example, Boutros et al. [20] proposed three LB archi-                     CCB. CoMeFa also relies on bit-serial arithmetic but exploits
+tectural enhancements to improve the performance of MAC                       the dual-port nature of BRAM to read out two operands from
+implemented in soft logic. Their most promising proposal                      two ports, respectively instead of activating two word-lines
+increases the MAC density by 1.7× while simultaneously                        from one port, thus eliminating the read-disturb issue.
+improving the MAC speed.                                                         Both CCB and CoMeFa require transposed data layout for
+B. Low-Precision DSP Architectures                                            bit-serial computation, i.e., each word occupies one column
+                                                                              and multiple rows instead of one row and multiple columns
+   Modern commercial FPGAs include DSP blocks that im-                        in a conventional data layout. However, transposing data
+plement efﬁcient multiplication with additional features such                 is expensive in both latency and additional hardware cost
+as pre-addition and accumulation commonly used in signal                      (e.g. a swizzle module in CoMeFa) for online execution.
+processing applications [19]. Nevertheless, most FPGA ven-                    Furthermore, these two BRAM architectures compute directly
+dors’ DSP multipliers have a minimum precision of 18-bit,                     on the main BRAM array and receive the CIM instruction
+making them less competitive in accelerating low-precision                    through a BRAM write port—this prevents tiling. As a result,
+DNNs. To address this limitation, researchers have proposed                   these two works are limited to accelerating only persistent-
+new DSP architectures to support low-precision MAC. Boutros                   style DNN inference where the model weights are transposed
+et al. [15] introduced an enhanced Intel DSP (eDSP) that                      ofﬂine and remain persistent in the on-chip memory. Different
+supports four 9-bit or eight 4-bit multiplications without using              from CCB and CoMeFa, BRAMAC adopts a hybrid bit-serial
+additional routing ports. Rasoulinezhad et al. [16] presented                 & bit-parallel MAC dataﬂow that eliminates the requirement
+a modiﬁed Xilinx DSP, called PIR-DSP, that can carry out                      of transposed data layout. In addition, BRAMAC doesn’t
+six 9-bit, twelve 4-bit, or twenty-four 2-bit multiplications.                compute on the main BRAM array which is typically large and
+Regarding industry DSP trends, the recent Xilinx Versal and                   therefore, slow and power-hungry. Rather, it copies the main
+Intel Agilex devices added support for 8-bit multiplication in                BRAM’s data to a special, separate dummy BRAM array for
+their DSP blocks [21], [22]. In addition, Intel’s latest Stratix-             computation. This dummy array has only 7 rows and therefore
+10 NX device added a new DSP (called AI tensor) block that                    can be accessed much faster compared to the main BRAM
+contains 30 INT8 multipliers and can also be conﬁgured as 60                  array. It can also free up the read and write ports of the main
+INT4 multipliers [23].                                                        BRAM during CIM to allow tiling-based DNN acceleration.
+C. Computing In-BRAM
+                                                                                               III. BRAMAC A RCHITECTURE AND DATAFLOW
+   With the emergence of CIM to overcome the von-Neumann
+bottleneck [24], some FPGA researchers suggest augmenting                     A. Overall Architecture
+existing BRAM architectures with compute capability. Wang et                    Fig. 1 shows the top-level block diagram of BRAMAC
+al. [17] proposed a compute-capable BRAM (CCB) that uses                      modiﬁed from Intel’s M20K BRAM [25] with added circuit
+bit-serial arithmetic to enable a high degree of computation                  blocks orange-shaded. The routing interface (i.e., input and
+
+
+
+
+                                                                         53
+
+      Authorized licensed use limited to: Duke University. Downloaded on December 01,2026 at 16:55:21 UTC from IEEE Xplore. Restrictions apply.
+

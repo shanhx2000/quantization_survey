@@ -1,0 +1,60 @@
+                                                                                accumulator along with the output buffer. Before distributing
+                                                                                outputs to other modules, the dequantizer converts each value
+                                                                                in the output buffer to FP32 with the specified per-tensor
+                                                                                scaling and shifting factors.
+
+                                                                                B. Bandwidth-aware Parallel Centroid Search
+                                                                                   As shown in Figure 4, during inference, the first step is
+                                                                                finding the closest centroids for the incoming input vectors.
+                                                                                For hardware efficiency, the distance metric that is often used
+                                                                                is the Chebyshev distance [50], which calculates the distance
+                                                                                between two vectors ⃗a and ⃗b by L∞ = maxi (|ai − bi |),
+                                                                                where ai and bi are elements in ⃗a and ⃗b. To facilitate
+                                                                                distance computation and comparison, previous work [20],
+                                                                                [41] instantiated distance PEs (dPEs) for each centroid in
+                                                                                the codebook. Since codebooks are varied across hidden
+                                                                                dimensions and layers, every dPE needs to load new centroids.
+Fig. 6. The overall architecture of LUT-LLM, including a LUTLinear              dPEs are connected in a single-chain of pipeline, where the last
+engine with global buffer, a dataflow attention engine, and special functions   dPE in the chain produces the index of the closest centroid.
+(SwiGLU, LayerNorm) with pipelined operations.
+                                                                                Although having low overhead when a long sequence of input
+                                                                                vectors is pipelined, this design incurs high setup latency if
+and eliminate FP dequantization operations requried by W4A8                     the sequence is short, e.g., in the decode stage. This latency
+scheme, ensuring high computational throughput on FPGAs.                        is often higher than the off-chip memory access latency of
+                                                                                lookup tables for LLMs. One potential alternative is to launch
+                 IV. LUT-LLM A RCHITECTURE                                      all dPEs to compute distance with all centroids in parallel,
+                                                                                and apply a binary reduction tree to find the closest centroid.
+A. Architecture Overview
+                                                                                However, this significantly increases fanout and introduces
+   Based on the performance analysis, we design the LUT-                        ca −1 comparators, which escalate routing difficulty, negatively
+LLM accelerator with activation-weight co-quantization ap-                      impact timing, and consume more power on driving resources.
+plied. Since not all operations can be executed through table                      In LUT-LLM, we propose the bandwidth-aware parallel
+lookup and the language model involves mixed precisions and                     centroid search unit (BPCSU), where we design the structure
+computation orders, we carefully orchestrate the execution                      of data communication among dPEs to match the bandwidth
+of operations and allocate on-chip resources to ensure its                      of data loading in the 2D-PSum. We found that a complete
+feasibility on the target FPGA. LUT-LLM integrates a LUT-                       reduction tree is often an overkill: we can support longer
+Linear engine with a global on-chip buffer, a dataflow attention                pipeline depth while the latency can still completely overlap
+engine, and two special function units (SFUs) for non-linear                    with the off-chip memory access time. As seen in Figure 7(a),
+operations (SwiGLU and LayerNorm). The LUTLinear engine                         BPCSU arranges dPEs into multiple pipeline chains. The input
+performs all linear projections and routes the outputs. The                     vector is broadcast to all chains for parallel distance computa-
+dataflow attention engine employs two FP32 GEMM/GEMV                            tions. Each pipeline chain produces the minimum distance and
+engines to compute QK T and softmax(QK T )V in a pipelined                      index locally, which will be collected and compared through
+manner, with rotational embedding and softmax applied in                        a small reduction tree. Consequently, BPCSUs can have a
+between. It supports both GEMM and GEMV to sustain high                         lower pipeline setup latency than data loading, with fewer
+throughput in both the prefill and decode stages within a single                resources instantiated for comparators than complete binary
+design. The SFUs handle nonlinear operations to process the                     reduction trees. To maximize performance by overlapping
+output embeddings from the LUTLinear engine.                                    centroid search and data loading, we have the following
+   The LUTLinear engine (Figure 7(b)) consists of two pri-                      formulation: given M as the output size, G as the weight
+mary components: bandwidth-aware parallel centroid search                       VQ group size, cw , ca are the weight and activation codebook
+units (BPCSU) and a 2D lookup table prefix-sum engine                           sizes, and C is the memory bandwidth per BPCSU (bits/cycle),
+(2D-PSum). BPCSU performs a nearest-neighbor search to                          the length of each dPE pipeline chain l is
+identify the closest centroid for the given input vectors, while
+                                                                                            8ca cw M           M      ca         ca
+the 2D-PSum conducts a table lookup and accumulation to                          arg max(            + log(cw ) ) ≥ 32 + l + log( )) (9)
+realize matrix multiplication. Each BPCSU is paired with a                             l      GC               C      C           l
+2D-PSum, which receives the indices of the closest centroids.                   where lookup tables are in INT8 and centroids are in FP32.
+The 2D-PSum are connected in a serial chain to cascade                          log(ca /l) is the depth of the reduction tree. We evaluate
+and accumulate partial sums. Multiple BPCSUs and 2D-PSum                        the maximum l that satisfies this condition for every linear
+enable parallel processing with multiple codebooks along the                    projection and select the minimum over them. For example,
+hidden dimension. The accumulated results are stored in the                     for configurations of Qwen 3 1.7B, l = 16 for ca = 64 and
+
