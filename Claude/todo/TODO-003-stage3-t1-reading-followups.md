@@ -11,7 +11,7 @@ when every box is ticked.*
       Dense8bitMAC, BRAMAC, M4BRAM and LUT-LLM were removed from §T1a. Table-Lookup MAC and TeLLMe were
       updated, and suggestion notes were added to the destination pages and venue notes. See the "Applied" box
       at the top of Notes-004.
-- [ ] **Commit / push** the `QuantArchSurvey/` changes (the human's step; 13 files modified).
+- [x] **Commit / push**: QuantArchSurvey 8732604 (upstream main) and this repo c5f35c0, 2026-12-03, at the human's request.
 - [ ] **§T1a membership test** (Notes-004 S-7): deferred by the human ("do it later").
 - [ ] **Cambricon-C and LosslessQCNN corrections**: flagged under the §T1a table ("Corrections from full
       reads"), not applied to the text. These are the §T1a row, the §T1d route table and milestone, and
